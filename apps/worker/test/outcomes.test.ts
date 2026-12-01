@@ -119,6 +119,7 @@ describe("runOutcomeSync", () => {
       hs_pipeline_stage: "qualified-stage-id",
       hs_calls_attempted_count: "2",
       hs_calls_connected_count: "1",
+      activities_interested: "Solar;Battery",
     });
     fake.deals.set("500", {
       pipeline: "p-assess",
@@ -135,6 +136,8 @@ describe("runOutcomeSync", () => {
       total_amount: "3000",
     });
     fake.leadDeals.set("10", ["500", "501"]);
+    // The campaign is only on the contact (older lead): the contact's value is used.
+    fake.contacts.set("c1", { applied_campaign_discount: "Upsell Campaign" });
 
     const delivered = await insertLead(hubspotId, { contactId: "c1", leadId: "10" });
     const missing = await insertLead(hubspotId, { contactId: "c2", leadId: "77" });
@@ -155,6 +158,9 @@ describe("runOutcomeSync", () => {
       sold: true,
       sale_value: "8200.50",
       sale_value_field: "total_amount",
+      products: ["Solar", "Battery"],
+      campaigns: ["Upsell Campaign"],
+      retargeting: true,
     });
     expect(o!.sold_at).not.toBeNull();
     // Every deal of the lead is kept, linked to the lead, with its own values.

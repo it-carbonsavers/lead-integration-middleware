@@ -205,7 +205,12 @@ async function saveOutcome(
         }
       : {};
 
-  const values = { ...leadSide, ...dealSide };
+  // Product and campaign (HubSpot Lead, else contact); kept as they were if not read.
+  const contactSide = o.fieldsRead
+    ? { products: o.products, campaigns: o.campaigns, retargeting: o.retargeting }
+    : {};
+
+  const values = { ...leadSide, ...dealSide, ...contactSide };
   await db.transaction().execute(async (trx) => {
     await trx
       .insertInto("lead_outcomes")

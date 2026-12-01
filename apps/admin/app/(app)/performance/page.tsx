@@ -55,7 +55,12 @@ interface Summary {
   lost_reasons: { reason: string; n: number }[];
   disqualification_reasons: { reason: string; n: number }[];
   campaigns: string[];
+  by_product: ProductRow[];
+  lead_types: { new: number; retargeting: number };
   sync: { enabled: boolean; last_run_at: string | null; deals_unreadable: string | null };
+}
+interface ProductRow extends Funnel {
+  product: string;
 }
 interface ProviderRow extends Funnel {
   platform: string;
@@ -94,12 +99,16 @@ function View() {
   const to = params.get("to") ?? iso(new Date());
   const platform = params.get("platform") ?? "";
   const campaign = params.get("campaign") ?? "";
+  const product = params.get("product") ?? "";
+  const leadType = params.get("lead_type") ?? "new";
   const sort = params.get("sort") ?? "conversion";
   const qs = new URLSearchParams({
     from,
     to,
     ...(platform ? { platform } : {}),
     ...(campaign ? { campaign } : {}),
+    ...(product ? { product } : {}),
+    lead_type: leadType,
   }).toString();
 
   const options = useLoad(
@@ -252,6 +261,36 @@ function View() {
             </option>
           ))}
         </Select>
+        <Select
+          className="w-44"
+          value={product}
+          onChange={(e) => set({ product: e.target.value || null })}
+          aria-label="Product"
+        >
+          <option value="">All products</option>
+          {[...new Set([...(summary.data?.by_product.map((r) => r.product) ?? []), product])]
+            .filter(Boolean)
+            .map((x) => (
+              <option key={x} value={x}>
+                {x}
+              </option>
+            ))}
+        </Select>
+        <Segmented
+          value={leadType}
+          onChange={(v) => set({ lead_type: v === "new" ? null : v })}
+          options={[
+            {
+              value: "new",
+              label: `New leads${summary.data ? ` (${summary.data.lead_types.new.toLocaleString()})` : ""}`,
+            },
+            {
+              value: "retargeting",
+              label: `Retargeting${summary.data ? ` (${summary.data.lead_types.retargeting.toLocaleString()})` : ""}`,
+            },
+            { value: "all", label: "All" },
+          ]}
+        />
       </div>
 
       {sync && !sync.enabled && (
@@ -468,6 +507,55 @@ function View() {
         </Card>
       )}
 
+      <Card
+        className="mb-8"
+        title="By product"
+        description="From Activities Interested on the HubSpot lead. A lead interested in several products counts under each."
+        padded={false}
+        loading={summary.refreshing}
+      >
+        {!summary.data ? (
+          summary.error ? null : (
+            <TableSkeleton cols={7} rows={4} />
+          )
+        ) : summary.data.by_product.length === 0 ? (
+          <EmptyState icon={Trophy} title="No delivered leads in this period" />
+        ) : (
+          <Table
+            head={
+              <tr>
+                <Th>Product</Th>
+                <Th className="text-right">Delivered</Th>
+                <Th className="text-right">Proposals</Th>
+                <Th className="text-right">Sold</Th>
+                <Th className="text-right">Conversion</Th>
+                <Th className="text-right">Quoted</Th>
+                <Th className="text-right">Sale value</Th>
+              </tr>
+            }
+          >
+            {summary.data.by_product.map((r) => (
+              <tr key={r.product} className="hover:bg-slate-50">
+                <Td>
+                  <button
+                    onClick={() => set({ product: product === r.product ? null : r.product })}
+                    className="font-medium text-slate-900 hover:underline"
+                  >
+                    {r.product}
+                  </button>
+                </Td>
+                <Td className="text-right tabular-nums">{r.received.toLocaleString()}</Td>
+                <Td className="text-right tabular-nums">{r.proposal_sent.toLocaleString()}</Td>
+                <Td className="text-right tabular-nums">{r.sold.toLocaleString()}</Td>
+                <Td className="text-right font-medium tabular-nums">{p(r.conversion_rate_pct)}</Td>
+                <Td className="text-right tabular-nums">{money(r.quoted_value)}</Td>
+                <Td className="text-right tabular-nums">{money(r.sale_value)}</Td>
+              </tr>
+            ))}
+          </Table>
+        )}
+      </Card>
+
       <div className="grid gap-6 lg:grid-cols-2">
         <Card title="Why proposals were rejected" description="Lost deals by reason">
           {!summary.data ? (
@@ -530,7 +618,8 @@ function View() {
           Dates use the {summary.data.range.timezone} time zone. A sale is a deal that reached an
           Assessments or Installations pipeline; its value is the quote total, or the deal amount
           when there is no quote total. Quoted value is the same figure for every proposal sent,
-          sold or not.
+          sold or not. Retargeting leads have an applied campaign other than Referral in HubSpot and
+          are shown apart from new leads.
           {sync?.last_run_at ? ` Last read from HubSpot ${fmtDate(sync.last_run_at)}.` : ""}
         </p>
       )}
@@ -572,6 +661,8 @@ interface PerfLead {
   sold_at: string | null;
   sale_value: number | null;
   quote_value: number | null;
+  products: string[] | null;
+  retargeting: boolean;
 }
 
 /** The leads behind a number on the page, opened by clicking it. */
@@ -664,6 +755,10 @@ function LeadList({
                   <Td>
                     <div>{l.platform_name}</div>
                     {l.campaign && <div className="text-xs text-slate-500">{l.campaign}</div>}
+                    {!!l.products?.length && (
+                      <div className="text-xs text-slate-500">{l.products.join(", ")}</div>
+                    )}
+                    {l.retargeting && <div className="text-xs text-amber-700">Retargeting</div>}
                   </Td>
                   <Td className="whitespace-nowrap text-slate-600">
                     {fmtDate(l.received_at, false)}

@@ -44,9 +44,16 @@ const OUTCOMES = [
 ] as const;
 type Outcome = (typeof OUTCOMES)[number];
 
+const LEAD_TYPES = ["new", "retargeting", "all"] as const;
+/** Leads whose contact has no product in HubSpot. */
+const NO_PRODUCT = "Not set";
+
 const performanceQuery = leadFilterSchema.pick({ from: true, to: true, platform: true }).extend({
   campaign: z.string().trim().max(200).optional(),
   outcome: z.enum(OUTCOMES).optional(),
+  product: z.string().trim().max(200).optional(),
+  // Retargeting leads are shown apart so a returning customer is not counted twice.
+  lead_type: z.enum(LEAD_TYPES).default("new"),
 });
 type PerformanceQuery = z.infer<typeof performanceQuery>;
 
@@ -105,7 +112,7 @@ const creditedOutcomes = sql`(
   )
   SELECT x.lead_id, x.hubspot_lead_id, x.missing, x.lead_stage_id, x.lead_stage,
     x.lead_stage_changed_at, x.disqualification_reason, x.calls_attempted, x.calls_connected,
-    x.synced_at, x.created_at,
+    x.synced_at, x.created_at, x.products, x.campaigns, x.retargeting,
     CASE WHEN x.credited THEN x.deal_count ELSE 0 END AS deal_count,
     CASE WHEN x.credited THEN x.deal_id END AS deal_id,
     CASE WHEN x.credited THEN x.deal_pipeline END AS deal_pipeline,
@@ -161,6 +168,10 @@ const outcomeOf = sql<Outcome>`CASE
   WHEN o.calls_attempted > 0 OR o.lead_stage ILIKE 'attempt%' THEN 'attempting'
   ELSE 'new'
 END`;
+
+/** The lead's products as rows, or "Not set" when HubSpot has none (on alias o). */
+const productOf = sql`LATERAL unnest(CASE WHEN coalesce(cardinality(o.products), 0) > 0
+  THEN o.products ELSE ARRAY[${NO_PRODUCT}]::text[] END)`;
 
 const funnel = () => [
   sql<number>`count(*)::int`.as("received"),
@@ -241,6 +252,16 @@ export async function adminPerformanceRoutes(app: FastifyInstance, opts: AdminRo
     qb = qb.where("leads.status", "=", "delivered");
     if (q.campaign) qb = qb.where("leads.campaign", "=", q.campaign);
     if (q.outcome) qb = qb.where(outcomeOf, "=", q.outcome);
+    if (q.lead_type !== "all")
+      qb = qb.where(
+        sql<boolean>`coalesce(o.retargeting, false) = ${q.lead_type === "retargeting"}`,
+      );
+    if (q.product)
+      qb = qb.where(
+        q.product === NO_PRODUCT
+          ? sql<boolean>`coalesce(cardinality(o.products), 0) = 0`
+          : sql<boolean>`${q.product} = ANY(o.products)`,
+      );
     return qb;
   };
 
@@ -302,6 +323,19 @@ export async function adminPerformanceRoutes(app: FastifyInstance, opts: AdminRo
         .orderBy("leads.campaign")
         .limit(200)
         .execute();
+      // One row per product (a lead interested in several products counts under each).
+      const byProduct = await base({ ...q, product: undefined }, req.admin!)
+        .innerJoin(productOf.as("product"), (j) => j.onTrue())
+        .select([sql<string>`product`.as("product"), ...funnel()])
+        .groupBy(sql`product`)
+        .orderBy(sql`count(*)`, "desc")
+        .execute();
+      const [types] = await base({ ...q, lead_type: "all" }, req.admin!)
+        .select([
+          sql<number>`count(*) FILTER (WHERE NOT coalesce(o.retargeting, false))::int`.as("new"),
+          sql<number>`count(*) FILTER (WHERE o.retargeting)::int`.as("retargeting"),
+        ])
+        .execute();
       const t = totals as FunnelRow;
       return {
         range: { from: q.from ?? null, to: q.to ?? null, timezone: tz },
@@ -312,6 +346,8 @@ export async function adminPerformanceRoutes(app: FastifyInstance, opts: AdminRo
         lost_reasons: lostReasons,
         disqualification_reasons: disqualified,
         campaigns: campaigns.map((c) => c.campaign).filter((c): c is string => !!c),
+        by_product: byProduct.map((row) => ({ ...row, ...rates(row as FunnelRow) })),
+        lead_types: types ?? { new: 0, retargeting: 0 },
         sync: await syncStatus(isProviderUser(req.admin!)),
       };
     },
@@ -371,6 +407,8 @@ export async function adminPerformanceRoutes(app: FastifyInstance, opts: AdminRo
           "o.sold_at",
           "o.sale_value",
           "o.quote_value",
+          "o.products",
+          sql<boolean>`coalesce(o.retargeting, false)`.as("retargeting"),
         ])
         .orderBy("leads.received_at", "desc")
         .limit(q.pageSize)
@@ -446,6 +484,9 @@ export async function adminPerformanceRoutes(app: FastifyInstance, opts: AdminRo
           "o.sale_value",
           "o.quote_value",
           "o.deal_ids",
+          sql<string | null>`array_to_string(o.products, '; ')`.as("products"),
+          sql<string | null>`array_to_string(o.campaigns, '; ')`.as("campaigns"),
+          sql<string>`CASE WHEN o.retargeting THEN 'retargeting' ELSE 'new' END`.as("lead_type"),
           sql<string | null>`to_char(o.synced_at AT TIME ZONE ${tz}, 'YYYY-MM-DD HH24:MI')`.as(
             "updated",
           ),
@@ -460,6 +501,9 @@ export async function adminPerformanceRoutes(app: FastifyInstance, opts: AdminRo
         "lead_ref",
         "source",
         "campaign",
+        "lead_type",
+        "products",
+        "applied_campaigns",
         "received",
         "outcome",
         "lead_stage",
@@ -483,6 +527,9 @@ export async function adminPerformanceRoutes(app: FastifyInstance, opts: AdminRo
             row.lead_ref,
             row.platform,
             row.campaign,
+            row.lead_type,
+            row.products,
+            row.campaigns,
             row.received,
             row.outcome,
             row.lead_stage,

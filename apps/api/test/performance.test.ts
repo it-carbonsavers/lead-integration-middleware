@@ -465,3 +465,65 @@ describe("a lead with several deals", () => {
     expect(byRef.get(b)![col]).toBe("");
   });
 });
+
+describe("product and lead type", () => {
+  it("splits by product and keeps retargeting leads apart from new leads", async () => {
+    await lead("PRVB", { lead_stage: "New", products: ["Solar", "Battery"] }, "Split");
+    await lead(
+      "PRVB",
+      {
+        lead_stage: "Qualified [Create Deal]",
+        deal_count: 1,
+        proposal_sent_at: new Date(),
+        sold: true,
+        sale_value: 3000,
+        quote_value: 3000,
+        products: ["Solar"],
+      },
+      "Split",
+    );
+    await lead(
+      "PRVB",
+      { lead_stage: "New", products: ["HVAC"], campaigns: ["Upsell Campaign"], retargeting: true },
+      "Split",
+    );
+    await lead("PRVB", { lead_stage: "New" }, "Split");
+
+    // New leads only by default.
+    const s = (await get(staff, "/performance/summary?campaign=Split")).json();
+    expect(s.totals.received).toBe(3);
+    expect(s.lead_types).toEqual({ new: 3, retargeting: 1 });
+    const byProduct = Object.fromEntries(
+      s.by_product.map((r: { product: string; received: number; sold: number }) => [
+        r.product,
+        [r.received, r.sold],
+      ]),
+    );
+    expect(byProduct).toEqual({ Solar: [2, 1], Battery: [1, 0], "Not set": [1, 0] });
+
+    const retargeting = (
+      await get(staff, "/performance/summary?campaign=Split&lead_type=retargeting")
+    ).json();
+    expect(retargeting.totals.received).toBe(1);
+    expect(retargeting.by_product[0]).toMatchObject({ product: "HVAC", received: 1 });
+
+    const all = (await get(staff, "/performance/summary?campaign=Split&lead_type=all")).json();
+    expect(all.totals.received).toBe(4);
+
+    const solar = (await get(staff, "/performance/summary?campaign=Split&product=Solar")).json();
+    expect(solar.totals).toMatchObject({ received: 2, sold: 1, sale_value: 3000 });
+    const none = (await get(staff, "/performance/summary?campaign=Split&product=Not%20set")).json();
+    expect(none.totals.received).toBe(1);
+
+    const csv = (await get(staff, "/performance/export.csv?campaign=Split&lead_type=all")).body
+      .trim()
+      .split("\r\n");
+    const head = csv[0]!.split(",");
+    expect(head).toEqual(expect.arrayContaining(["lead_type", "products", "applied_campaigns"]));
+    const rows = csv.slice(1).map((l) => l.split(","));
+    const typeCol = head.indexOf("lead_type");
+    const prodCol = head.indexOf("products");
+    expect(rows.filter((r) => r[typeCol] === "retargeting")).toHaveLength(1);
+    expect(rows.map((r) => r[prodCol]).sort()).toEqual(["", "HVAC", "Solar", "Solar; Battery"]);
+  });
+});
