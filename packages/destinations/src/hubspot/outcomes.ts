@@ -126,14 +126,10 @@ const DEAL_PROPERTIES = [
   "amount",
 ];
 /**
- * Fields used to split the reports by product and to tell retargeting leads apart. They are read
- * from the HubSpot Lead; older leads that only have them on the contact fall back to the contact.
+ * Product fields, read from the HubSpot Lead; older leads that only have them on the contact fall
+ * back to the contact. The campaign is read from the Lead only (see segmentFields).
  */
-const SEGMENT_PROPERTIES = [
-  "activities_interested",
-  "activity_interested_raw",
-  "applied_campaign_discount",
-];
+const SEGMENT_PROPERTIES = ["activities_interested", "activity_interested_raw"];
 const BATCH = 100;
 /** HubSpot search: results per page, and the most one query can page through. */
 const SEARCH_PAGE = 100;
@@ -454,7 +450,10 @@ function options(v: string | null | undefined, sep: RegExp = /;/): string[] {
   ];
 }
 
-/** Product and campaign: each field from the HubSpot Lead, else from its contact. */
+/**
+ * Product: from the HubSpot Lead, else from its contact. Campaign: from the Lead only, because a
+ * contact keeps the campaign of an earlier lead, which would mark a new lead as retargeting.
+ */
 export function segmentFields(
   lead: HsObject | undefined,
   contact: HsObject | undefined,
@@ -466,7 +465,7 @@ export function segmentFields(
   };
   const picked = field("activities_interested");
   const products = picked.length ? picked : field("activity_interested_raw", /[;,]/);
-  const campaigns = field("applied_campaign_discount");
+  const campaigns = options(lead.properties.applied_campaign_discount);
   return {
     fieldsRead: true,
     products,
