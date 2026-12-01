@@ -89,6 +89,37 @@ describe("HubSpot outcome reader", () => {
     }
   });
 
+  it("reads the contact's products and campaigns, and flags retargeting leads", async () => {
+    const fake = setup();
+    fake.contacts.set("c1", {
+      activities_interested: "Solar;Battery",
+      applied_campaign_discount: "Referral Campaign",
+    });
+    fake.contacts.set("c2", {
+      activities_interested: "",
+      activity_interested_raw: "HVAC, Solar",
+      applied_campaign_discount: "Referral Campaign;Retargeting Campaign",
+    });
+    const { outcomes } = await reader(fake).read([
+      { hubspotLeadId: "10", contactId: "c1", receivedAt: received },
+      { hubspotLeadId: "11", contactId: "c2", receivedAt: received },
+      { hubspotLeadId: "99", contactId: "c3", receivedAt: received },
+    ]);
+    expect(outcomes[0]).toMatchObject({
+      contactRead: true,
+      products: ["Solar", "Battery"],
+      campaigns: ["Referral Campaign"],
+      retargeting: false,
+    });
+    // No picked product: the raw text is used.
+    expect(outcomes[1]).toMatchObject({
+      products: ["HVAC", "Solar"],
+      campaigns: ["Referral Campaign", "Retargeting Campaign"],
+      retargeting: true,
+    });
+    expect(outcomes[2]).toMatchObject({ missing: true, contactRead: false, products: [] });
+  });
+
   it("credits a contact's deal only when it was created after the lead arrived", async () => {
     const fake = setup();
     fake.deals.set("600", {

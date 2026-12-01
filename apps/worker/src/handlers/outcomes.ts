@@ -205,7 +205,12 @@ async function saveOutcome(
         }
       : {};
 
-  const values = { ...leadSide, ...dealSide };
+  // Product and campaign come from the lead's contact; kept as they were if it could not be read.
+  const contactSide = o.contactRead
+    ? { products: o.products, campaigns: o.campaigns, retargeting: o.retargeting }
+    : {};
+
+  const values = { ...leadSide, ...dealSide, ...contactSide };
   await db.transaction().execute(async (trx) => {
     await trx
       .insertInto("lead_outcomes")

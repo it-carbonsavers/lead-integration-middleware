@@ -56,6 +56,14 @@ export interface LeadOutcomeRead {
   deal: DealOutcome | null;
   /** Every deal credited to the lead, so a lead with several sales reports all of them. */
   deals: DealOutcome[];
+  /** The lead's contact was read (false when it has no contact or the contact is gone). */
+  contactRead: boolean;
+  /** Products the customer is interested in (contact "Activities Interested", else the raw text). */
+  products: string[];
+  /** The contact's "Applied Campaign/Discount" values. */
+  campaigns: string[];
+  /** A campaign other than Referral is applied: the lead is a retargeting lead. */
+  retargeting: boolean;
 }
 
 /** An existing HubSpot Lead found by its "Lead Company" value. */
@@ -114,6 +122,12 @@ const DEAL_PROPERTIES = [
   "total_amount",
   "amount",
 ];
+/** Contact fields used to split the reports by product and to tell retargeting leads apart. */
+const CONTACT_PROPERTIES = [
+  "activities_interested",
+  "activity_interested_raw",
+  "applied_campaign_discount",
+];
 const BATCH = 100;
 /** HubSpot search: results per page, and the most one query can page through. */
 const SEARCH_PAGE = 100;
@@ -162,6 +176,12 @@ export class HubSpotOutcomeReader {
       }
     }
 
+    const contactIds = lookups
+      .filter((l) => leads.has(l.hubspotLeadId))
+      .map((l) => l.contactId)
+      .filter((c): c is string => !!c);
+    const contacts = await this.batchRead("contacts", [...new Set(contactIds)], CONTACT_PROPERTIES);
+
     const outcomes = lookups.map((l): LeadOutcomeRead => {
       const lead = leads.get(l.hubspotLeadId);
       if (!lead) {
@@ -177,6 +197,7 @@ export class HubSpotOutcomeReader {
           dealCount: 0,
           deal: null,
           deals: [],
+          ...contactFields(undefined),
         };
       }
       const p = lead.properties;
@@ -194,6 +215,7 @@ export class HubSpotOutcomeReader {
         dealCount: deals.length,
         deal: pickCreditedDeal(deals),
         deals,
+        ...contactFields(l.contactId ? contacts.get(l.contactId) : undefined),
       };
     });
     return { outcomes, dealsUnreadable };
@@ -412,6 +434,34 @@ export class HubSpotOutcomeReader {
     }
     return out;
   }
+}
+
+/** Splits a HubSpot multiple-checkbox value ("Solar;Battery") into its options. */
+function options(v: string | null | undefined, sep: RegExp = /;/): string[] {
+  return [
+    ...new Set(
+      (v ?? "")
+        .split(sep)
+        .map((x) => x.trim())
+        .filter(Boolean),
+    ),
+  ];
+}
+
+export function contactFields(
+  c: HsObject | undefined,
+): Pick<LeadOutcomeRead, "contactRead" | "products" | "campaigns" | "retargeting"> {
+  if (!c) return { contactRead: false, products: [], campaigns: [], retargeting: false };
+  const p = c.properties;
+  const picked = options(p["activities_interested"]);
+  const products = picked.length ? picked : options(p["activity_interested_raw"], /[;,]/);
+  const campaigns = options(p["applied_campaign_discount"]);
+  return {
+    contactRead: true,
+    products,
+    campaigns,
+    retargeting: campaigns.some((x) => !/referral/i.test(x)),
+  };
 }
 
 export function toDealOutcome(
