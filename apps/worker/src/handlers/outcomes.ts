@@ -205,8 +205,8 @@ async function saveOutcome(
         }
       : {};
 
-  // Product and campaign come from the lead's contact; kept as they were if it could not be read.
-  const contactSide = o.contactRead
+  // Product and campaign (HubSpot Lead, else contact); kept as they were if not read.
+  const contactSide = o.fieldsRead
     ? { products: o.products, campaigns: o.campaigns, retargeting: o.retargeting }
     : {};
 

@@ -119,6 +119,7 @@ describe("runOutcomeSync", () => {
       hs_pipeline_stage: "qualified-stage-id",
       hs_calls_attempted_count: "2",
       hs_calls_connected_count: "1",
+      activities_interested: "Solar;Battery",
     });
     fake.deals.set("500", {
       pipeline: "p-assess",
@@ -135,10 +136,8 @@ describe("runOutcomeSync", () => {
       total_amount: "3000",
     });
     fake.leadDeals.set("10", ["500", "501"]);
-    fake.contacts.set("c1", {
-      activities_interested: "Solar;Battery",
-      applied_campaign_discount: "Upsell Campaign",
-    });
+    // The campaign is only on the contact (older lead): the contact's value is used.
+    fake.contacts.set("c1", { applied_campaign_discount: "Upsell Campaign" });
 
     const delivered = await insertLead(hubspotId, { contactId: "c1", leadId: "10" });
     const missing = await insertLead(hubspotId, { contactId: "c2", leadId: "77" });

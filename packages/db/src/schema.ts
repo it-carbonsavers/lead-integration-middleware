@@ -357,9 +357,9 @@ export interface LeadOutcomesTable {
   quote_value: ColumnType<string | null, number | string | null, number | string | null>;
   /** The credited deal is linked to the lead itself in HubSpot, not only to its contact. */
   deal_linked: Generated<boolean>;
-  /** Products the customer is interested in (HubSpot contact "Activities Interested"). */
+  /** Products of interest (HubSpot "Activities Interested", on the Lead else its contact). */
   products: Generated<string[]>;
-  /** The contact's "Applied Campaign/Discount" values. */
+  /** "Applied Campaign/Discount" values (on the Lead, else its contact). */
   campaigns: Generated<string[]>;
   /** A campaign other than Referral is applied: a retargeting lead. */
   retargeting: Generated<boolean>;

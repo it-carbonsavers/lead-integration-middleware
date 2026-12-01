@@ -510,7 +510,7 @@ function View() {
       <Card
         className="mb-8"
         title="By product"
-        description="From Activities Interested in HubSpot. A lead interested in several products counts under each."
+        description="From Activities Interested on the HubSpot lead. A lead interested in several products counts under each."
         padded={false}
         loading={summary.refreshing}
       >

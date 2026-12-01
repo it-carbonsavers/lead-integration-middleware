@@ -1,7 +1,7 @@
 /**
- * Contact fields read from HubSpot for the performance reports:
- *  - products: the products the customer is interested in (contact "Activities Interested").
- *  - campaigns: the contact's "Applied Campaign/Discount" values.
+ * Fields read from HubSpot (the Lead, else its contact) for the performance reports:
+ *  - products: the products the customer is interested in ("Activities Interested").
+ *  - campaigns: the "Applied Campaign/Discount" values.
  *  - retargeting: a campaign other than Referral is applied, so the lead is a retargeting lead.
  */
 

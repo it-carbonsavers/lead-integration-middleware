@@ -56,11 +56,11 @@ export interface LeadOutcomeRead {
   deal: DealOutcome | null;
   /** Every deal credited to the lead, so a lead with several sales reports all of them. */
   deals: DealOutcome[];
-  /** The lead's contact was read (false when it has no contact or the contact is gone). */
-  contactRead: boolean;
-  /** Products the customer is interested in (contact "Activities Interested", else the raw text). */
+  /** Product and campaign fields were read (false when the HubSpot Lead is gone). */
+  fieldsRead: boolean;
+  /** Products of interest ("Activities Interested", else the raw text). */
   products: string[];
-  /** The contact's "Applied Campaign/Discount" values. */
+  /** "Applied Campaign/Discount" values. */
   campaigns: string[];
   /** A campaign other than Referral is applied: the lead is a retargeting lead. */
   retargeting: boolean;
@@ -105,6 +105,9 @@ interface Pipeline {
 }
 
 const LEAD_PROPERTIES = [
+  "activities_interested",
+  "activity_interested_raw",
+  "applied_campaign_discount",
   "hs_pipeline_stage",
   "hs_lead_disqualification_reason",
   "hs_calls_attempted_count",
@@ -122,8 +125,11 @@ const DEAL_PROPERTIES = [
   "total_amount",
   "amount",
 ];
-/** Contact fields used to split the reports by product and to tell retargeting leads apart. */
-const CONTACT_PROPERTIES = [
+/**
+ * Fields used to split the reports by product and to tell retargeting leads apart. They are read
+ * from the HubSpot Lead; older leads that only have them on the contact fall back to the contact.
+ */
+const SEGMENT_PROPERTIES = [
   "activities_interested",
   "activity_interested_raw",
   "applied_campaign_discount",
@@ -180,7 +186,7 @@ export class HubSpotOutcomeReader {
       .filter((l) => leads.has(l.hubspotLeadId))
       .map((l) => l.contactId)
       .filter((c): c is string => !!c);
-    const contacts = await this.batchRead("contacts", [...new Set(contactIds)], CONTACT_PROPERTIES);
+    const contacts = await this.batchRead("contacts", [...new Set(contactIds)], SEGMENT_PROPERTIES);
 
     const outcomes = lookups.map((l): LeadOutcomeRead => {
       const lead = leads.get(l.hubspotLeadId);
@@ -197,7 +203,7 @@ export class HubSpotOutcomeReader {
           dealCount: 0,
           deal: null,
           deals: [],
-          ...contactFields(undefined),
+          ...segmentFields(undefined, undefined),
         };
       }
       const p = lead.properties;
@@ -215,7 +221,7 @@ export class HubSpotOutcomeReader {
         dealCount: deals.length,
         deal: pickCreditedDeal(deals),
         deals,
-        ...contactFields(l.contactId ? contacts.get(l.contactId) : undefined),
+        ...segmentFields(lead, l.contactId ? contacts.get(l.contactId) : undefined),
       };
     });
     return { outcomes, dealsUnreadable };
@@ -448,16 +454,21 @@ function options(v: string | null | undefined, sep: RegExp = /;/): string[] {
   ];
 }
 
-export function contactFields(
-  c: HsObject | undefined,
-): Pick<LeadOutcomeRead, "contactRead" | "products" | "campaigns" | "retargeting"> {
-  if (!c) return { contactRead: false, products: [], campaigns: [], retargeting: false };
-  const p = c.properties;
-  const picked = options(p["activities_interested"]);
-  const products = picked.length ? picked : options(p["activity_interested_raw"], /[;,]/);
-  const campaigns = options(p["applied_campaign_discount"]);
+/** Product and campaign: each field from the HubSpot Lead, else from its contact. */
+export function segmentFields(
+  lead: HsObject | undefined,
+  contact: HsObject | undefined,
+): Pick<LeadOutcomeRead, "fieldsRead" | "products" | "campaigns" | "retargeting"> {
+  if (!lead) return { fieldsRead: false, products: [], campaigns: [], retargeting: false };
+  const field = (name: string, sep?: RegExp) => {
+    const own = options(lead.properties[name], sep);
+    return own.length ? own : options(contact?.properties[name], sep);
+  };
+  const picked = field("activities_interested");
+  const products = picked.length ? picked : field("activity_interested_raw", /[;,]/);
+  const campaigns = field("applied_campaign_discount");
   return {
-    contactRead: true,
+    fieldsRead: true,
     products,
     campaigns,
     retargeting: campaigns.some((x) => !/referral/i.test(x)),
