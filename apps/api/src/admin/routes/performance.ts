@@ -47,6 +47,8 @@ type Outcome = (typeof OUTCOMES)[number];
 const LEAD_TYPES = ["new", "retargeting", "all"] as const;
 /** Leads whose contact has no product in HubSpot. */
 const NO_PRODUCT = "Not set";
+/** Leads with neither a provider campaign nor an Applied Campaign/Discount in HubSpot. */
+const NO_CAMPAIGN = "No campaign";
 
 const performanceQuery = leadFilterSchema.pick({ from: true, to: true, platform: true }).extend({
   campaign: z.string().trim().max(200).optional(),
@@ -170,6 +172,10 @@ const outcomeOf = sql<Outcome>`CASE
 END`;
 
 /** The lead's products as rows, or "Not set" when HubSpot has none (on alias o). */
+/** A lead's campaigns: the one its provider sent, plus its Applied Campaign/Discount in HubSpot. */
+const campaignsOf = sql`array_remove(coalesce(o.campaigns, '{}'::text[]) || leads.campaign, NULL)`;
+const campaignOf = sql`LATERAL unnest(CASE WHEN cardinality(${campaignsOf}) > 0
+  THEN ${campaignsOf} ELSE ARRAY[${NO_CAMPAIGN}]::text[] END)`;
 const productOf = sql`LATERAL unnest(CASE WHEN coalesce(cardinality(o.products), 0) > 0
   THEN o.products ELSE ARRAY[${NO_PRODUCT}]::text[] END)`;
 
@@ -250,7 +256,12 @@ export async function adminPerformanceRoutes(app: FastifyInstance, opts: AdminRo
     ) as unknown as PerfQB;
     // Only leads that went to a destination can have an outcome.
     qb = qb.where("leads.status", "=", "delivered");
-    if (q.campaign) qb = qb.where("leads.campaign", "=", q.campaign);
+    if (q.campaign)
+      qb = qb.where(
+        q.campaign === NO_CAMPAIGN
+          ? sql<boolean>`cardinality(${campaignsOf}) = 0`
+          : sql<boolean>`${q.campaign} = ANY(${campaignsOf})`,
+      );
     if (q.outcome) qb = qb.where(outcomeOf, "=", q.outcome);
     if (q.lead_type !== "all")
       qb = qb.where(
@@ -316,13 +327,17 @@ export async function adminPerformanceRoutes(app: FastifyInstance, opts: AdminRo
         .orderBy(sql`2`, "desc")
         .limit(10)
         .execute();
-      const campaigns = await base({ ...q, campaign: undefined, outcome: undefined }, req.admin!)
-        .where("leads.campaign", "is not", null)
-        .select("leads.campaign")
+      const campaignRows = await base({ ...q, campaign: undefined, outcome: undefined }, req.admin!)
+        .innerJoin(campaignOf.as("applied"), (j) => j.onTrue())
+        .select(sql<string>`applied`.as("campaign"))
         .distinct()
-        .orderBy("leads.campaign")
+        .orderBy(sql`1`)
         .limit(200)
         .execute();
+      // "No campaign" goes last.
+      const campaigns = campaignRows
+        .map((c) => c.campaign)
+        .sort((a, b) => Number(a === NO_CAMPAIGN) - Number(b === NO_CAMPAIGN));
       // One row per product (a lead interested in several products counts under each).
       const byProduct = await base({ ...q, product: undefined }, req.admin!)
         .innerJoin(productOf.as("product"), (j) => j.onTrue())
@@ -345,7 +360,7 @@ export async function adminPerformanceRoutes(app: FastifyInstance, opts: AdminRo
         ),
         lost_reasons: lostReasons,
         disqualification_reasons: disqualified,
-        campaigns: campaigns.map((c) => c.campaign).filter((c): c is string => !!c),
+        campaigns,
         by_product: byProduct.map((row) => ({ ...row, ...rates(row as FunnelRow) })),
         lead_types: types ?? { new: 0, retargeting: 0 },
         sync: await syncStatus(isProviderUser(req.admin!)),
