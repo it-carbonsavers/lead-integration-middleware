@@ -224,6 +224,27 @@ export const envSchema = z
       .enum(["true", "false"])
       .default("true")
       .transform((v) => v === "true"),
+    // --- Email notifications (SMTP) ----------------------------------------------
+    /**
+     * Mail server used to email notifications, e.g. smtp.office365.com. Leave unset to send
+     * in-app notifications only. The password is a secret: set it in the hosting settings only.
+     */
+    SMTP_HOST: z.string().optional(),
+    /** 587 = STARTTLS (Microsoft 365, Google); 465 = TLS from the start (set SMTP_SECURE=true). */
+    SMTP_PORT: intFromEnv(587, 1, 65535),
+    SMTP_SECURE: z
+      .enum(["true", "false"])
+      .default("false")
+      .transform((v) => v === "true"),
+    SMTP_USER: z.string().optional(),
+    SMTP_PASSWORD: z.string().optional(),
+    /** Sender shown on emails, e.g. "Lead Integration <notifications@example.com.au>". */
+    SMTP_FROM: z.string().optional(),
+    /** Address of the admin dashboard, used for links in emails, e.g. https://admin.example.com. */
+    ADMIN_PUBLIC_URL: z
+      .string()
+      .regex(/^https?:\/\/[^/]+$/, "scheme and host only, e.g. https://admin.example.com")
+      .optional(),
     /** HubSpot API base URL (override only for tests). */
     HUBSPOT_BASE_URL: z
       .string()
@@ -259,6 +280,8 @@ export const envSchema = z
       "an SFTPGo server is configured",
     );
     need(env.RECORDING_STORE === "s3", ["RECORDINGS_BUCKET", ...s3], "RECORDING_STORE=s3");
+    need(Boolean(env.SMTP_HOST), ["SMTP_FROM"], "SMTP_HOST is set");
+    need(Boolean(env.SMTP_PASSWORD), ["SMTP_USER"], "SMTP_PASSWORD is set");
     if (
       env.UPLOADS_BUCKET &&
       env.UPLOADS_BUCKET === env.RECORDINGS_BUCKET &&

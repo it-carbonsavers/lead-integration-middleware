@@ -23,3 +23,9 @@ Add, disable or reset users under Settings → Users & access. Every action is r
 ## HubSpot
 
 HubSpot delivery stays switched off until approved. Test with a HubSpot sandbox first.
+
+## Notifications
+
+- Administrators get a notification (bell, and email once a mailbox is connected) 7 days and 1 day before a source's API key expires, when it expires, and when a source's last key is revoked.
+- Change who receives each notification, and how, in Settings → Notifications. Each person can turn emails off in My account.
+- Email uses the company mailbox (SMTP), set up in the hosting settings; use Send test email to check it.

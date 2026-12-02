@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useLayoutEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import {
   BarChart3,
   FileAudio,
@@ -22,6 +22,7 @@ import { canSeeSettings, isProvider, isStaff, MeContext, ROLE_LABEL } from "@/li
 import { cx, Skeleton } from "@/components/ui";
 import { cacheMe, clearCachedMe, readCachedMe } from "@/lib/session-cache";
 import { BrandLabel, Logo } from "@/components/brand";
+import { NotificationBell } from "@/components/notifications";
 
 interface NavItem {
   href: string;
@@ -116,8 +117,22 @@ function NavLinks({
   );
 }
 
+/** Matches Tailwind's lg breakpoint, so only one notification bell is mounted (and polls). */
+function useIsDesktop(): boolean {
+  const [desktop, setDesktop] = useState(true);
+  useEffect(() => {
+    const mq = window.matchMedia("(min-width: 1024px)");
+    const update = () => setDesktop(mq.matches);
+    update();
+    mq.addEventListener("change", update);
+    return () => mq.removeEventListener("change", update);
+  }, []);
+  return desktop;
+}
+
 export default function AppLayout({ children }: { children: React.ReactNode }) {
   const [me, setMe] = useState<Me | null>(null);
+  const desktop = useIsDesktop();
   const [menuOpen, setMenuOpen] = useState(false);
   const pathname = usePathname();
 
@@ -163,6 +178,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   }
 
   const items = NAV.filter((n) => n.show(me));
+  const staff = isStaff(me);
   const section = NAV.find((n) => n.href !== "/" && pathname.startsWith(n.href));
   const denied = section !== undefined && !section.show(me) && !pathname.startsWith("/account");
 
@@ -211,8 +227,15 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     <MeContext.Provider value={me}>
       <div className="flex min-h-screen bg-slate-50">
         {/* Desktop sidebar */}
-        <aside className="sticky top-0 hidden h-screen w-64 shrink-0 flex-col border-r border-slate-200 bg-white lg:flex">
-          {brand}
+        <aside className="sticky top-0 z-40 hidden h-screen w-64 shrink-0 flex-col border-r border-slate-200 bg-white lg:flex">
+          <div className="flex items-start justify-between pr-2">
+            {brand}
+            {staff && desktop && (
+              <div className="pt-3">
+                <NotificationBell />
+              </div>
+            )}
+          </div>
           <div className="flex-1 overflow-y-auto">
             <NavLinks items={items} pathname={pathname} />
           </div>
@@ -253,6 +276,11 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
             </button>
             <Logo width={96} />
             <span className="text-sm font-semibold text-slate-900">Lead Integration</span>
+            {staff && !desktop && (
+              <div className="ml-auto">
+                <NotificationBell align="right" />
+              </div>
+            )}
           </header>
           {!isProvider(me) && me.environment !== "production" && (
             <div className="border-b border-slate-200 bg-white px-6 py-2 text-xs text-slate-500 lg:px-10">

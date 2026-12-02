@@ -24,6 +24,9 @@
     },
     {
       "path": "../../packages/recordings"
+    },
+    {
+      "path": "../../packages/notify"
     }
   ]
 }

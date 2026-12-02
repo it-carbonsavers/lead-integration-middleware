@@ -22,6 +22,7 @@ import * as m0013 from "./migrations/0013_quote_value.js";
 import * as m0014 from "./migrations/0014_deal_credit.js";
 import * as m0015 from "./migrations/0015_lead_deals.js";
 import * as m0016 from "./migrations/0016_lead_contact_fields.js";
+import * as m0017 from "./migrations/0017_notifications.js";
 
 export const MIGRATIONS: Record<string, Migration> = {
   "0001_foundation": m0001,
@@ -40,6 +41,7 @@ export const MIGRATIONS: Record<string, Migration> = {
   "0014_deal_credit": m0014,
   "0015_lead_deals": m0015,
   "0016_lead_contact_fields": m0016,
+  "0017_notifications": m0017,
 };
 
 const TABLE = "schema_migrations";

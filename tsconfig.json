@@ -17,6 +17,9 @@
       "path": "packages/destinations"
     },
     {
+      "path": "packages/notify"
+    },
+    {
       "path": "packages/recordings"
     },
     {

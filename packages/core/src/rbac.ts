@@ -111,4 +111,6 @@ export type AuditAction =
   | "transfer.retry_requested"
   | "platform.sftp_tested"
   | "lead.anonymised"
-  | "submission.payloads_purged";
+  | "submission.payloads_purged"
+  | "notification.rule_updated"
+  | "notification.test_email";

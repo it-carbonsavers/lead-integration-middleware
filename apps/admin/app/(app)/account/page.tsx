@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { api } from "@/lib/api";
-import { ROLE_LABEL, useMe } from "@/lib/me";
+import { isStaff, ROLE_LABEL, useMe } from "@/lib/me";
 import {
   Button,
   Card,
@@ -12,7 +12,50 @@ import {
   KeyValue,
   Notice,
   PageHeader,
+  useLoad,
 } from "@/components/ui";
+
+function NotificationPrefs() {
+  const { data, error, reload } = useLoad(
+    () => api.get<{ email: boolean; email_configured: boolean }>("/notifications/preferences"),
+    [],
+  );
+  const [saveError, setSaveError] = useState<unknown>(null);
+  return (
+    <Card
+      title="Notifications"
+      description="Notifications always show under the bell. You can also get them by email."
+    >
+      <ErrorBanner error={saveError ?? error} onRetry={reload} />
+      {data && (
+        <label className="flex items-start gap-3 text-sm text-slate-700">
+          <input
+            type="checkbox"
+            className="mt-0.5 h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+            checked={data.email}
+            onChange={async (e) => {
+              setSaveError(null);
+              try {
+                await api.put("/notifications/preferences", { email: e.target.checked });
+                reload();
+              } catch (err) {
+                setSaveError(err);
+              }
+            }}
+          />
+          <span>
+            Email me my notifications
+            {!data.email_configured && (
+              <span className="block text-xs text-slate-500">
+                Email is not set up yet, so for now notifications show in the app only.
+              </span>
+            )}
+          </span>
+        </label>
+      )}
+    </Card>
+  );
+}
 
 export default function AccountPage() {
   const me = useMe();
@@ -104,6 +147,7 @@ export default function AccountPage() {
             </div>
           </form>
         </Card>
+        {isStaff(me) && <NotificationPrefs />}
       </div>
     </>
   );

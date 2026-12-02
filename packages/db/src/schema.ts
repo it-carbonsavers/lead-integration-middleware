@@ -37,6 +37,8 @@ export interface AdminUsersTable {
   password_changed_at: Date | null;
   /** Set for lead-provider portal users: they only see this platform's data. */
   platform_id: string | null;
+  /** Personal switch: email this user their notifications (in-app ones always show). */
+  notify_email: Generated<boolean>;
   created_at: CreatedAt;
   updated_at: Timestamp;
 }
@@ -373,6 +375,36 @@ export interface ServiceStatusTable {
   detail: Json;
 }
 
+export interface NotificationRulesTable {
+  event: string;
+  enabled: boolean;
+  in_app: boolean;
+  email: boolean;
+  roles: string[];
+  updated_by: string | null;
+  updated_at: Timestamp;
+}
+
+export interface NotificationsTable {
+  id: Generated<string>;
+  user_id: string;
+  event: string;
+  title: string;
+  body: string;
+  link: string | null;
+  created_at: CreatedAt;
+  read_at: Date | null;
+}
+
+export interface NotificationLogTable {
+  dedupe_key: string;
+  event: string;
+  recipients: Generated<number>;
+  emailed: Generated<number>;
+  email_error: string | null;
+  created_at: CreatedAt;
+}
+
 export interface Database {
   organisations: OrganisationsTable;
   admin_users: AdminUsersTable;
@@ -397,6 +429,9 @@ export interface Database {
   service_status: ServiceStatusTable;
   lead_outcomes: LeadOutcomesTable;
   lead_deals: LeadDealsTable;
+  notification_rules: NotificationRulesTable;
+  notifications: NotificationsTable;
+  notification_log: NotificationLogTable;
 }
 
 export type Organisation = Selectable<OrganisationsTable>;
