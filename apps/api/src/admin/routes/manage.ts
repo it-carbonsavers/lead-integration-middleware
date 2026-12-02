@@ -240,6 +240,69 @@ export async function adminManageRoutes(app: FastifyInstance, opts: AdminRouteOp
     },
   );
 
+  /**
+   * Removes a source that never sent anything (a test or mistaken source). It must be suspended
+   * first, and is refused once it has leads, submissions, recordings or an SFTP account. Its API
+   * keys, agents and portal logins go with it.
+   */
+  r.delete(
+    "/platforms/:code",
+    { preHandler: platformsPerm, schema: { params: codeParam } },
+    async (req) => {
+      const p = await db
+        .selectFrom("platforms")
+        .select(["id", "code", "display_name", "status"])
+        .where("code", "=", req.params.code)
+        .executeTakeFirst();
+      if (!p) throw problems.notFound();
+      if (p.status !== "suspended")
+        throw problems.conflict("Suspend the source before deleting it");
+      const has = async (
+        table:
+          | "leads"
+          | "submissions"
+          | "consent_recordings"
+          | "transfer_jobs"
+          | "platform_sftp_configs",
+      ) =>
+        !!(await db
+          .selectFrom(table)
+          .select(sql<number>`1`.as("x"))
+          .where("platform_id", "=", p.id)
+          .limit(1)
+          .executeTakeFirst());
+      const used = [
+        (await has("leads")) && "leads",
+        (await has("submissions")) && "lead submissions",
+        ((await has("consent_recordings")) || (await has("transfer_jobs"))) && "recordings",
+        (await has("platform_sftp_configs")) && "an SFTP account",
+      ].filter(Boolean);
+      if (used.length)
+        throw problems.conflict(
+          `This source has ${used.slice(0, -1).join(", ")}${used.length > 1 ? " and " : ""}${used.at(-1)}, so it cannot be deleted. Keep it suspended instead.`,
+        );
+      await db.transaction().execute(async (trx) => {
+        await trx.deleteFrom("platform_api_credentials").where("platform_id", "=", p.id).execute();
+        await trx.deleteFrom("agents").where("platform_id", "=", p.id).execute();
+        // Portal logins of this source (their roles and sessions go with them).
+        await trx.deleteFrom("admin_users").where("platform_id", "=", p.id).execute();
+        await trx.deleteFrom("platforms").where("id", "=", p.id).execute();
+        await writeAudit(trx, {
+          actorType: "admin",
+          actorId: req.admin!.id,
+          actorLabel: req.admin!.email,
+          action: "platform.deleted",
+          targetType: "platform",
+          targetId: p.id,
+          requestId: req.id,
+          ip: req.ip,
+          detail: { code: p.code, name: p.display_name },
+        });
+      });
+      return { ok: true };
+    },
+  );
+
   r.get(
     "/platforms/:code/keys",
     { preHandler: platformsPerm, schema: { params: codeParam } },

@@ -15,6 +15,8 @@ export class ApiError extends Error {
     public title: string,
     public errors: FieldError[] = [],
     public requestId?: string,
+    /** The server's explanation, when it gives one (e.g. why a change was refused). */
+    public detail?: string,
   ) {
     super(title);
   }
@@ -47,6 +49,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
       json?.title ?? `Request failed (${res.status})`,
       json?.errors ?? [],
       json?.request_id,
+      typeof json?.detail === "string" ? json.detail : undefined,
     );
   }
   return json as T;

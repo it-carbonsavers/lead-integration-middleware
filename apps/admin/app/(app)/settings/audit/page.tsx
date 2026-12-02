@@ -56,6 +56,7 @@ const ACTION_LABEL: Record<string, string> = {
   "recording.purged": "Deleted an expired recording",
   "platform.created": "Added a lead source",
   "platform.updated": "Changed a lead source",
+  "platform.deleted": "Deleted a lead source",
   "platform.suspended": "Suspended a lead source",
   "platform.activated": "Activated a lead source",
   "platform.credential_issued": "Issued an API key",
