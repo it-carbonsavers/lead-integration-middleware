@@ -213,11 +213,14 @@ export async function adminNotificationRoutes(app: FastifyInstance, opts: AdminR
   r.post("/notification-settings/test-email", { preHandler: manage }, async (req) => {
     const mailer = smtpMailer(config);
     if (!mailer) throw problems.conflict("Email is not set up yet.");
-    const message = renderEmail({
-      title: "Test email",
-      body: "This is a test email from Lead Integration. If you can read this, email notifications are working.",
-      url: config.ADMIN_PUBLIC_URL ? `${config.ADMIN_PUBLIC_URL}/settings/notifications` : null,
-    });
+    const message = renderEmail(
+      {
+        title: "Test email from Lead Integration",
+        body: "If you can read this, email notifications are working. Administrators will get emails like this when something needs attention, such as an API key about to expire or leads that could not be delivered.",
+        url: config.ADMIN_PUBLIC_URL ? `${config.ADMIN_PUBLIC_URL}/settings/notifications` : null,
+      },
+      config,
+    );
     let ok = true;
     let reason: string | undefined;
     try {

@@ -63,21 +63,3 @@ export function smtpMailer(config: Env): Mailer | null {
     },
   };
 }
-
-const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-
-/** A plain, branded notification email. */
-export function renderEmail(n: { title: string; body: string; url?: string | null }): {
-  subject: string;
-  text: string;
-  html: string;
-} {
-  const text = [n.body, n.url ? `\nOpen: ${n.url}` : "", "\n— Lead Integration"].join("\n");
-  const html = `<div style="font-family:Arial,sans-serif;font-size:14px;color:#0f172a;max-width:560px">
-<p style="font-size:16px;font-weight:bold;margin:0 0 12px">${escapeHtml(n.title)}</p>
-<p style="margin:0 0 16px;line-height:1.5">${escapeHtml(n.body).replace(/\n/g, "<br>")}</p>
-${n.url ? `<p style="margin:0 0 16px"><a href="${escapeHtml(n.url)}" style="background:#047857;color:#fff;padding:8px 14px;border-radius:6px;text-decoration:none">Open in Lead Integration</a></p>` : ""}
-<p style="color:#64748b;font-size:12px;margin:24px 0 0">Lead Integration notifications. You can turn emails off in My account.</p>
-</div>`;
-  return { subject: `[Lead Integration] ${n.title}`, text, html };
-}

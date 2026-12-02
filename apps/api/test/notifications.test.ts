@@ -12,6 +12,7 @@ import type { PgBoss } from "@lim/jobs";
 import {
   emailStatus,
   localTime,
+  renderEmail,
   runHealthChecks,
   runKeyChecks,
   runWorkerCheck,
@@ -482,5 +483,49 @@ describe("phase 2 and 3 notifications", () => {
     expect(emailStatus(testConfig(t.url, { ...base, SMTP_PASSWORD: "test-only" })).configured).toBe(
       true,
     );
+  });
+});
+
+describe("email template", () => {
+  const cfg = { ADMIN_PUBLIC_URL: "https://admin.example.test", APP_ENV: "production" as const };
+
+  it("is branded, labelled by urgency and links to the right page", () => {
+    const m = renderEmail(
+      {
+        event: "worker.down",
+        title: "The background worker has stopped",
+        body: "It last checked in <10 minutes> ago & more",
+        url: "https://admin.example.test/settings",
+      },
+      cfg,
+    );
+    expect(m.subject).toBe("The background worker has stopped");
+    expect(m.html).toContain("https://admin.example.test/brand/logo-primary.png");
+    expect(m.html).toContain("Action needed");
+    expect(m.html).toContain('href="https://admin.example.test/settings"');
+    expect(m.html).toContain("https://admin.example.test/account");
+    expect(m.html).toContain("&#60;10 minutes&#62;"); // escaped, never raw HTML
+    expect(m.text).toContain("Open in Lead Integration: https://admin.example.test/settings");
+  });
+
+  it("shows summaries as a table and marks test environments", () => {
+    const m = renderEmail(
+      {
+        event: "summary.daily",
+        title: "Daily summary",
+        body: "Leads received: 5\nFailed to deliver: 1",
+      },
+      { ...cfg, APP_ENV: "staging" },
+    );
+    expect(m.subject).toBe("[TEST] Daily summary");
+    expect(m.html).toContain("For your information");
+    expect(m.html).toMatch(/<td[^>]*>Leads received<\/td>/);
+    expect(m.html).toContain("Test environment");
+  });
+
+  it("falls back to the name when there is no admin address", () => {
+    const m = renderEmail({ title: "Hello", body: "Text" }, { APP_ENV: "production" });
+    expect(m.html).not.toContain("<img");
+    expect(m.html).toContain("carbon savers");
   });
 });

@@ -227,3 +227,24 @@ export const EVENT_KEYS = NOTIFICATION_EVENTS.map((e) => e.key);
 export function eventByKey(key: string): NotificationEvent | undefined {
   return NOTIFICATION_EVENTS.find((e) => e.key === key);
 }
+
+export type Severity = "urgent" | "warning" | "info";
+
+const SEVERITY: Record<string, Severity> = {
+  "api_key.expiring": "warning",
+  "api_key.expired": "urgent",
+  "source.no_key": "urgent",
+  "account.locked": "warning",
+  "delivery.failed": "urgent",
+  "delivery.destination_down": "urgent",
+  "sync.failed": "warning",
+  "worker.down": "urgent",
+  "recording.unmatched": "warning",
+  "recording.sftp_failed": "urgent",
+  "consent.overdue": "warning",
+  "source.quiet": "warning",
+  "source.rejections": "warning",
+};
+
+/** How urgent an event is (colours the bell icon and the email label). */
+export const severityOf = (event: string): Severity => SEVERITY[event] ?? "info";
