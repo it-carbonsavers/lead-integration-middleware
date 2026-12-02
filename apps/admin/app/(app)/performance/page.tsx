@@ -249,7 +249,7 @@ function View() {
           </Select>
         )}
         <Select
-          className="w-56"
+          className="w-80 max-w-full"
           value={campaign}
           onChange={(e) => set({ campaign: e.target.value || null })}
           aria-label="Campaign"
