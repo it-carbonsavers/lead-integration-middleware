@@ -526,4 +526,37 @@ describe("product and lead type", () => {
     expect(rows.filter((r) => r[typeCol] === "retargeting")).toHaveLength(1);
     expect(rows.map((r) => r[prodCol]).sort()).toEqual(["", "HVAC", "Solar", "Solar; Battery"]);
   });
+
+  it("filters by HubSpot's Applied Campaign/Discount as well as the provider's campaign", async () => {
+    // Imported from HubSpot: no provider campaign, only an applied campaign (or none).
+    const imported = async (outcome: Record<string, unknown>) => {
+      const ref = await lead("PRVA", outcome);
+      await t.db.updateTable("leads").set({ campaign: null }).where("lead_ref", "=", ref).execute();
+    };
+    await imported({ lead_stage: "New", campaigns: ["Expired Quote"], retargeting: true });
+    await imported({
+      lead_stage: "New",
+      campaigns: ["Expired Quote", "Referral"],
+      retargeting: true,
+    });
+    await imported({ lead_stage: "New", campaigns: ["Referral"], retargeting: false });
+    await imported({ lead_stage: "New" });
+
+    const all = (await get(staff, "/performance/summary?lead_type=all")).json();
+    expect(all.campaigns).toEqual(expect.arrayContaining(["Expired Quote", "Referral", "Spring"]));
+    expect(all.campaigns.at(-1)).toBe("No campaign");
+
+    const quoted = (
+      await get(staff, "/performance/summary?campaign=Expired%20Quote&lead_type=retargeting")
+    ).json();
+    expect(quoted.totals.received).toBe(2);
+    expect(
+      (await get(staff, "/performance/summary?campaign=Referral")).json().totals.received,
+    ).toBe(1);
+    const none = (await get(staff, "/performance/summary?campaign=No%20campaign")).json();
+    expect(none.totals.received).toBe(1);
+    // The provider's campaign still works.
+    const spring = (await get(staff, "/performance/summary?campaign=Spring&lead_type=all")).json();
+    expect(spring.totals.received).toBeGreaterThan(0);
+  });
 });

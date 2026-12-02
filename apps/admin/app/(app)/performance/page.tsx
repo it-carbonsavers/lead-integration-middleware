@@ -249,7 +249,7 @@ function View() {
           </Select>
         )}
         <Select
-          className="w-48"
+          className="w-56"
           value={campaign}
           onChange={(e) => set({ campaign: e.target.value || null })}
           aria-label="Campaign"
@@ -619,7 +619,8 @@ function View() {
           Assessments or Installations pipeline; its value is the quote total, or the deal amount
           when there is no quote total. Quoted value is the same figure for every proposal sent,
           sold or not. Retargeting leads have an applied campaign other than Referral in HubSpot and
-          are shown apart from new leads.
+          are shown apart from new leads. Campaigns are the Applied Campaign/Discount in HubSpot and
+          any campaign the lead provider sent with the lead.
           {sync?.last_run_at ? ` Last read from HubSpot ${fmtDate(sync.last_run_at)}.` : ""}
         </p>
       )}
