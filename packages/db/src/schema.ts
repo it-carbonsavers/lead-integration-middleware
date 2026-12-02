@@ -381,6 +381,8 @@ export interface NotificationRulesTable {
   in_app: boolean;
   email: boolean;
   roles: string[];
+  /** Thresholds, e.g. { "hours": 24 }; missing keys use the event's defaults. */
+  settings: Json;
   updated_by: string | null;
   updated_at: Timestamp;
 }

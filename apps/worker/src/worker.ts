@@ -13,7 +13,7 @@ import { ConfigError, loadConfig, loggerOptions } from "@lim/config";
 import { QUEUES } from "@lim/core";
 import { createDb, touchServiceStatus } from "@lim/db";
 import { createBoss, ensureQueues, type DeliverLeadJob } from "@lim/jobs";
-import { runKeyChecks } from "@lim/notify";
+import { runHealthChecks, runKeyChecks } from "@lim/notify";
 import { prepareObjectStorage, recordingStore, sftpRuntime } from "@lim/recordings";
 import { deliverLead } from "./handlers/deliver-lead.js";
 import { runOutcomeSync } from "./handlers/outcomes.js";
@@ -97,14 +97,16 @@ async function main(): Promise<void> {
     await runOutcomeSync({ db, config, log });
   });
 
-  // --- Notifications (API keys expiring, sources without a working key) -------------
+  // --- Notifications (keys, deliveries, sync, recordings, sources, summaries) ---------
   await boss.schedule(QUEUES.notificationsCheck.name, "5 * * * *", null, { tz: "UTC" });
   await boss.work(
     QUEUES.notificationsCheck.name,
     { batchSize: 1, localConcurrency: 1 },
     async () => {
-      const summary = await runKeyChecks({ db, config });
-      log.info(summary, "notification checks done");
+      const keys = await runKeyChecks({ db, config });
+      const health = await runHealthChecks({ db, config });
+      if (health.errors.length) log.warn({ errors: health.errors }, "notification checks failed");
+      log.info({ keys, raised: health.raised }, "notification checks done");
     },
   );
 

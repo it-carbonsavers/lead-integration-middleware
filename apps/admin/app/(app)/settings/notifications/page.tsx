@@ -15,6 +15,14 @@ import {
   useLoad,
 } from "@/components/ui";
 
+interface EventOption {
+  key: string;
+  label: string;
+  unit: string;
+  default: number;
+  min: number;
+  max: number;
+}
 interface EventRule {
   key: string;
   label: string;
@@ -24,10 +32,18 @@ interface EventRule {
   in_app: boolean;
   email: boolean;
   roles: string[];
+  options: EventOption[];
+  settings: Record<string, number>;
 }
 interface Settings {
-  email: { configured: boolean; from: string | null; admin_url: string | null };
+  email: {
+    configured: boolean;
+    from: string | null;
+    admin_url: string | null;
+    missing_password: boolean;
+  };
   roles: string[];
+  groups: string[];
   events: EventRule[];
   last_sent: {
     event: string;
@@ -79,7 +95,12 @@ function RuleRow({
     draft.enabled !== rule.enabled ||
     draft.in_app !== rule.in_app ||
     draft.email !== rule.email ||
-    [...draft.roles].sort().join() !== [...rule.roles].sort().join();
+    [...draft.roles].sort().join() !== [...rule.roles].sort().join() ||
+    rule.options.some((o) => draft.settings[o.key] !== rule.settings[o.key]);
+  const invalid = rule.options.some((o) => {
+    const v = draft.settings[o.key];
+    return v === undefined || !Number.isInteger(v) || v < o.min || v > o.max;
+  });
   const set = (patch: Partial<EventRule>) => setDraft((d) => ({ ...d, ...patch }));
 
   return (
@@ -114,11 +135,41 @@ function RuleRow({
             />
           ))}
         </div>
+        {rule.options.length > 0 && (
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
+            <span className="w-20 text-xs font-medium uppercase tracking-wide text-slate-400">
+              When
+            </span>
+            {rule.options.map((o) => (
+              <label key={o.key} className="inline-flex items-center gap-2 text-sm text-slate-700">
+                {o.label}
+                <input
+                  type="number"
+                  min={o.min}
+                  max={o.max}
+                  step={1}
+                  value={Number.isNaN(draft.settings[o.key]) ? "" : (draft.settings[o.key] ?? "")}
+                  onChange={(e) =>
+                    set({
+                      settings: {
+                        ...draft.settings,
+                        [o.key]: e.target.value === "" ? NaN : Number(e.target.value),
+                      },
+                    })
+                  }
+                  className="w-20 rounded-lg border border-slate-200 px-2 py-1 text-sm focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
+                />
+                {o.unit}
+              </label>
+            ))}
+          </div>
+        )}
       </div>
       {dirty && (
         <div className="flex items-center gap-2">
           <Button
             size="sm"
+            disabled={invalid}
             onClick={async () => {
               try {
                 await api.put(`/notification-settings/${rule.key}`, {
@@ -126,6 +177,7 @@ function RuleRow({
                   in_app: draft.in_app,
                   email: draft.email,
                   roles: draft.roles,
+                  settings: draft.settings,
                 });
                 onSaved();
               } catch (e) {
@@ -138,6 +190,11 @@ function RuleRow({
           <Button size="sm" variant="ghost" onClick={() => setDraft(rule)}>
             Cancel
           </Button>
+          {invalid && (
+            <span className="text-xs text-amber-700">
+              Enter a whole number in the allowed range.
+            </span>
+          )}
           {draft.enabled && draft.roles.length === 0 && (
             <span className="text-xs text-amber-700">No one will receive this.</span>
           )}
@@ -168,7 +225,7 @@ export default function NotificationSettingsPage() {
       </div>
     );
 
-  const groups = [...new Set(data.events.map((e) => e.group))];
+  const groups = data.groups.filter((g) => data.events.some((ev) => ev.group === g));
   const e = data.email;
 
   return (
@@ -217,6 +274,15 @@ export default function NotificationSettingsPage() {
                 <span className="font-medium text-slate-900">Email is set up</span>
                 <span className="text-slate-500"> · sent from {e.from}</span>
               </>
+            ) : e.missing_password ? (
+              <>
+                <span className="font-medium text-slate-900">Email is almost set up</span>
+                <span className="text-slate-500">
+                  {" "}
+                  · sender {e.from}. Add the mailbox password (SMTP_PASSWORD) in the hosting
+                  settings to start sending.
+                </span>
+              </>
             ) : (
               <>
                 <span className="font-medium text-slate-900">Email is not set up yet</span>
@@ -242,11 +308,15 @@ export default function NotificationSettingsPage() {
         )}
       </Card>
 
-      {groups.map((g) => (
+      {groups.map((g, i) => (
         <Card
           key={g}
           title={g}
-          description="Choose whether each notification is sent, how, and to which roles. Each person can also turn emails off in My account."
+          description={
+            i === 0
+              ? "Choose whether each notification is sent, how, and to which roles. Each person can also turn emails off in My account."
+              : undefined
+          }
           padded={false}
         >
           <div className="divide-y divide-slate-100">
@@ -254,7 +324,7 @@ export default function NotificationSettingsPage() {
               .filter((ev) => ev.group === g)
               .map((ev) => (
                 <RuleRow
-                  key={`${ev.key}:${ev.enabled}:${ev.in_app}:${ev.email}:${ev.roles.join()}`}
+                  key={`${ev.key}:${ev.enabled}:${ev.in_app}:${ev.email}:${ev.roles.join()}:${JSON.stringify(ev.settings)}`}
                   rule={ev}
                   roles={data.roles}
                   onSaved={() => {

@@ -26,6 +26,6 @@ HubSpot delivery stays switched off until approved. Test with a HubSpot sandbox 
 
 ## Notifications
 
-- Administrators get a notification (bell, and email once a mailbox is connected) 7 days and 1 day before a source's API key expires, when it expires, and when a source's last key is revoked.
-- Change who receives each notification, and how, in Settings → Notifications. Each person can turn emails off in My account.
-- Email uses the company mailbox (SMTP), set up in the hosting settings; use Send test email to check it.
+- The bell shows notifications for API keys (expiring, expired, revoked), failed deliveries, HubSpot or sync problems, a stopped worker, recordings, quiet sources, rejection rates, locked accounts and user changes, plus optional daily and weekly summaries.
+- Change who receives each one, how (in-app, email) and its thresholds in Settings → Notifications. Each person can turn emails off in My account.
+- Email uses the company mailbox (SMTP) set up in the hosting settings; use Send test email to check it.

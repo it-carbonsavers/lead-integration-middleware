@@ -16,6 +16,8 @@ import { writeAudit } from "@lim/db";
 import {
   EVENT_KEYS,
   NOTIFICATION_EVENTS,
+  NOTIFICATION_GROUPS,
+  eventByKey,
   emailStatus,
   loadRules,
   renderEmail,
@@ -112,6 +114,7 @@ export async function adminNotificationRoutes(app: FastifyInstance, opts: AdminR
     return {
       email: { ...emailStatus(config), admin_url: config.ADMIN_PUBLIC_URL ?? null },
       roles: STAFF_ROLES,
+      groups: NOTIFICATION_GROUPS,
       events: NOTIFICATION_EVENTS.map((e) => {
         const rule = ruleFor(rules, e.key);
         return {
@@ -123,6 +126,8 @@ export async function adminNotificationRoutes(app: FastifyInstance, opts: AdminR
           in_app: rule.in_app,
           email: rule.email,
           roles: rule.roles,
+          options: e.options ?? [],
+          settings: rule.settings,
         };
       }),
       last_sent: last ?? null,
@@ -140,18 +145,41 @@ export async function adminNotificationRoutes(app: FastifyInstance, opts: AdminR
           in_app: z.boolean(),
           email: z.boolean(),
           roles: z.array(z.enum(STAFF_ROLES as [string, ...string[]])).max(10),
+          settings: z.record(z.string(), z.number()).optional(),
         }),
       },
     },
     async (req) => {
-      const rule = { ...req.body, roles: [...new Set(req.body.roles)] };
+      // Only the event's own thresholds, each within its allowed range.
+      const settings: Record<string, number> = {};
+      for (const o of eventByKey(req.params.event)?.options ?? []) {
+        const v = req.body.settings?.[o.key];
+        if (v === undefined) continue;
+        if (!Number.isInteger(v) || v < o.min || v > o.max)
+          throw problems.validation([{ path: `settings.${o.key}`, code: "out_of_range" }]);
+        settings[o.key] = v;
+      }
+      const rule = {
+        enabled: req.body.enabled,
+        in_app: req.body.in_app,
+        email: req.body.email,
+        roles: [...new Set(req.body.roles)],
+      };
       await db
         .insertInto("notification_rules")
-        .values({ event: req.params.event, ...rule, updated_by: req.admin!.id })
+        .values({
+          event: req.params.event,
+          ...rule,
+          settings: JSON.stringify(settings),
+          updated_by: req.admin!.id,
+        })
         .onConflict((oc) =>
-          oc
-            .column("event")
-            .doUpdateSet({ ...rule, updated_by: req.admin!.id, updated_at: new Date() }),
+          oc.column("event").doUpdateSet({
+            ...rule,
+            settings: JSON.stringify(settings),
+            updated_by: req.admin!.id,
+            updated_at: new Date(),
+          }),
         )
         .execute();
       await writeAudit(db, {
@@ -163,9 +191,9 @@ export async function adminNotificationRoutes(app: FastifyInstance, opts: AdminR
         targetId: req.params.event,
         requestId: req.id,
         ip: req.ip,
-        detail: rule,
+        detail: { ...rule, settings },
       });
-      return { event: req.params.event, ...rule };
+      return { event: req.params.event, ...rule, settings };
     },
   );
 

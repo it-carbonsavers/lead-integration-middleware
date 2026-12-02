@@ -120,7 +120,9 @@ export function NotificationBell({ align = "left" }: { align?: "left" | "right" 
                       >
                         {n.title}
                       </div>
-                      <div className="mt-0.5 text-xs leading-relaxed text-slate-500">{n.body}</div>
+                      <div className="mt-0.5 whitespace-pre-line text-xs leading-relaxed text-slate-500">
+                        {n.body}
+                      </div>
                       <div className="mt-1 text-[11px] text-slate-400">{timeAgo(n.created_at)}</div>
                     </div>
                   </div>

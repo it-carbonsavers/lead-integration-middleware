@@ -1,8 +1,24 @@
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
+import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createOrganisation, createPlatform, issueApiCredential, type Actor } from "@lim/db";
+import {
+  createDestination,
+  createOrganisation,
+  createPlatform,
+  issueApiCredential,
+  type Actor,
+} from "@lim/db";
 import type { PgBoss } from "@lim/jobs";
-import { runKeyChecks, type EmailMessage, type Mailer } from "@lim/notify";
+import {
+  emailStatus,
+  localTime,
+  runHealthChecks,
+  runKeyChecks,
+  runWorkerCheck,
+  type EmailMessage,
+  type Mailer,
+} from "@lim/notify";
+import { testConfig } from "../../../test/helpers.js";
 import { buildApp } from "../src/app.js";
 import { hashPassword } from "../src/admin/auth.js";
 import { createTestDatabase, startTestBoss, type TestDatabase } from "../../../test/helpers.js";
@@ -228,5 +244,222 @@ describe("notification API", () => {
   it("keeps notification settings from users without platform management", async () => {
     const op = await as("operator@example.test");
     expect((await op.get("/notification-settings")).statusCode).toBe(403);
+  });
+});
+
+describe("phase 2 and 3 notifications", () => {
+  const HOUR = 3_600_000;
+  const health = (now = new Date()) => runHealthChecks({ db: t.db, config: t.config, mailer, now });
+  const events = async (userId: string, event: string) =>
+    (await inbox(userId)).filter((n) => n.event === event);
+  let platformId: string;
+  let token: string;
+  let n = 0;
+
+  const submit = async () => {
+    const res = await app.inject({
+      method: "POST",
+      url: "/v1/leads",
+      headers: { authorization: `Bearer ${token}` },
+      payload: {
+        schema_version: "1",
+        external_lead_id: `NTF-${n++}-${Math.random().toString(36).slice(2, 8)}`,
+        transferred_at: new Date(Date.now() - HOUR).toISOString(),
+        customer: { first_name: "Test", last_name: "Lead", phone: "0491 570 006" },
+        agent: { external_id: "AG-1" },
+        consent: { verbal_consent: true },
+      },
+    });
+    expect(res.statusCode).toBe(202);
+    return res.json().lead_ref as string;
+  };
+
+  beforeAll(async () => {
+    await createDestination(
+      t.db,
+      { type: "mock", name: "Mock", isDefault: true, config: {}, credentialRef: "NONE_REQUIRED" },
+      actor,
+    );
+    const p = await source("HLT01");
+    platformId = p.id;
+    token = (await key(p.id, null)).token;
+  });
+
+  it("sends one digest per hour of failed deliveries", async () => {
+    const ref = await submit();
+    const now = new Date();
+    const prevHour = new Date(Math.floor(now.getTime() / HOUR) * HOUR - HOUR / 2);
+    await t.db
+      .updateTable("leads")
+      .set({ status: "failed", status_changed_at: prevHour })
+      .where("lead_ref", "=", ref)
+      .execute();
+    await health(now);
+    await health(now);
+    const got = await events(operatorId, "delivery.failed");
+    expect(got).toHaveLength(1);
+    expect(got[0]!.title).toBe("1 lead failed to deliver");
+    expect(got[0]!.body).toContain("HLT01 1");
+  });
+
+  it("warns when every delivery attempt in the last hour failed", async () => {
+    const lead = await t.db
+      .selectFrom("leads")
+      .select(["id", "destination_id"])
+      .where("platform_id", "=", platformId)
+      .executeTakeFirstOrThrow();
+    const dest = await t.db.selectFrom("destinations").select("id").executeTakeFirstOrThrow();
+    await t.db
+      .insertInto("delivery_attempts")
+      .values(
+        Array.from({ length: 5 }, (_, i) => ({
+          lead_id: lead.id,
+          destination_id: dest.id,
+          attempt_no: i + 1,
+          status: "retryable_error" as const,
+          step_results: "{}",
+          error_code: "destination_unavailable",
+        })),
+      )
+      .execute();
+    await health();
+    const got = await events(adminId, "delivery.destination_down");
+    expect(got).toHaveLength(1);
+    expect(got[0]!.body).toContain("destination_unavailable");
+  });
+
+  it("reports a source that has gone quiet, and a high rejection rate", async () => {
+    for (let i = 0; i < 5; i++) await submit();
+    await sql`UPDATE leads SET received_at = now() - interval '30 hours' WHERE platform_id = ${platformId}`.execute(
+      t.db,
+    );
+    await t.db
+      .insertInto("submissions")
+      .values(
+        Array.from({ length: 10 }, (_, i) => ({
+          platform_id: platformId,
+          request_id: `req-rej-${i}`,
+          outcome: i < 4 ? ("rejected" as const) : ("accepted" as const),
+          http_status: i < 4 ? 422 : 202,
+        })),
+      )
+      .execute();
+    await health();
+    await health();
+    const quiet = await events(adminId, "source.quiet");
+    expect(quiet.map((x) => x.title)).toContain(
+      "Source HLT01 (HLT01) has not sent leads for 24 hours",
+    );
+    expect(quiet).toHaveLength(1);
+    const rej = await events(adminId, "source.rejections");
+    expect(rej).toHaveLength(1);
+    expect(rej[0]!.body).toMatch(/\d+ of \d+ submissions/);
+  });
+
+  it("uses the thresholds admins set", async () => {
+    const admin = await as("admin@example.test");
+    const bad = await admin.put("/notification-settings/source.quiet", {
+      enabled: true,
+      in_app: true,
+      email: true,
+      roles: ["admin"],
+      settings: { hours: 0 },
+    });
+    expect(bad.statusCode).toBe(422);
+    const ok = await admin.put("/notification-settings/source.quiet", {
+      enabled: true,
+      in_app: true,
+      email: true,
+      roles: ["admin"],
+      settings: { hours: 48, ignored: 3 },
+    });
+    expect(ok.json().settings).toEqual({ hours: 48 });
+    const s = (await admin.get("/notification-settings")).json();
+    const quiet = s.events.find((e: { key: string }) => e.key === "source.quiet");
+    expect(quiet.settings).toEqual({ hours: 48 });
+    expect(quiet.options[0].key).toBe("hours");
+    expect(s.events.find((e: { key: string }) => e.key === "summary.daily").enabled).toBe(false);
+  });
+
+  it("sends the daily summary at 8am and the weekly one on Monday", async () => {
+    await t.db
+      .insertInto("notification_rules")
+      .values({
+        event: "summary.daily",
+        enabled: true,
+        in_app: true,
+        email: true,
+        roles: ["admin"],
+      })
+      .execute();
+    // A Monday, 9:30am in the report time zone.
+    let monday = new Date(Date.now() + 7 * DAY);
+    while (localTime(monday, t.config.REPORT_TIMEZONE).hour !== 9)
+      monday = new Date(monday.getTime() + HOUR);
+    while (localTime(monday, t.config.REPORT_TIMEZONE).weekday !== "Mon")
+      monday = new Date(monday.getTime() + DAY);
+    const early = new Date(monday.getTime() - 3 * HOUR);
+    await health(early);
+    expect(await events(adminId, "summary.daily")).toHaveLength(0);
+    await health(monday);
+    await health(monday);
+    const daily = await events(adminId, "summary.daily");
+    expect(daily).toHaveLength(1);
+    expect(daily[0]!.body).toContain("Leads received:");
+    expect(await events(adminId, "summary.weekly")).toHaveLength(1);
+  });
+
+  it("the API reports a worker that stopped checking in, once", async () => {
+    await t.db
+      .insertInto("service_status")
+      .values({ name: "worker", last_seen_at: new Date(Date.now() - 20 * 60_000) })
+      .onConflict((oc) =>
+        oc.column("name").doUpdateSet({ last_seen_at: new Date(Date.now() - 20 * 60_000) }),
+      )
+      .execute();
+    expect(await runWorkerCheck({ db: t.db, config: t.config, mailer })).toBe(true);
+    expect(await runWorkerCheck({ db: t.db, config: t.config, mailer })).toBe(false);
+    expect(await events(adminId, "worker.down")).toHaveLength(1);
+  });
+
+  it("tells super admins about a locked account and new users, but not the person who did it", async () => {
+    const super2 = await createUser("super2@example.test", ["super_admin"]);
+    await createUser("victim@example.test", ["analyst"]);
+    for (let i = 0; i < t.config.ADMIN_LOCKOUT_THRESHOLD; i++)
+      await app.inject({
+        method: "POST",
+        url: "/admin/v1/auth/login",
+        headers: { "x-lim-admin": "1" },
+        payload: { email: "victim@example.test", password: "wrong password here" },
+      });
+    const boss1 = await as("super@example.test");
+    const created = await boss1.post("/users", {
+      email: "new.user@example.test",
+      name: "New User",
+      roles: ["analyst"],
+    });
+    expect(created.statusCode).toBe(201);
+    await new Promise((r) => setTimeout(r, 300)); // sent in the background
+    expect((await events(superId, "account.locked")).map((x) => x.title)).toContain(
+      "Account locked: victim@example.test",
+    );
+    expect(await events(adminId, "account.locked")).toHaveLength(0);
+    expect(await events(super2, "user.created")).toHaveLength(1);
+    expect(await events(superId, "user.created")).toHaveLength(0);
+  });
+
+  it("counts email as set up only once the password is added", () => {
+    const base = {
+      SMTP_HOST: "smtp.example.test",
+      SMTP_FROM: "n@example.test",
+      SMTP_USER: "n@example.test",
+    };
+    expect(emailStatus(testConfig(t.url, base))).toMatchObject({
+      configured: false,
+      missing_password: true,
+    });
+    expect(emailStatus(testConfig(t.url, { ...base, SMTP_PASSWORD: "test-only" })).configured).toBe(
+      true,
+    );
   });
 });

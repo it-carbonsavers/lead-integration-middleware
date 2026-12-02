@@ -18,6 +18,8 @@ export interface NotificationInput {
   body: string;
   /** Admin path, e.g. /sources/ABC01 */
   link?: string | null;
+  /** The person who did it (not told about their own action). */
+  excludeUserId?: string | null;
 }
 
 export interface Rule {
@@ -26,26 +28,37 @@ export interface Rule {
   in_app: boolean;
   email: boolean;
   roles: string[];
+  /** Thresholds with the event's defaults filled in. */
+  settings: Record<string, number>;
 }
 
-export async function loadRules(db: Kysely<Database>): Promise<Map<string, Rule>> {
+type StoredRule = Omit<Rule, "settings"> & { settings: Record<string, unknown> };
+
+export async function loadRules(db: Kysely<Database>): Promise<Map<string, StoredRule>> {
   const rows = await db
     .selectFrom("notification_rules")
-    .select(["event", "enabled", "in_app", "email", "roles"])
+    .select(["event", "enabled", "in_app", "email", "roles", "settings"])
     .execute();
   return new Map(rows.map((r) => [r.event, r]));
 }
 
-export function ruleFor(rules: Map<string, Rule>, event: string): Rule {
-  return (
-    rules.get(event) ?? {
-      event,
-      enabled: true,
-      in_app: true,
-      email: true,
-      roles: eventByKey(event)?.defaultRoles ?? ["super_admin", "admin"],
-    }
-  );
+export function ruleFor(rules: Map<string, StoredRule>, event: string): Rule {
+  const def = eventByKey(event);
+  const stored = rules.get(event);
+  const settings: Record<string, number> = {};
+  for (const o of def?.options ?? []) {
+    const v = Number(stored?.settings[o.key]);
+    settings[o.key] = Number.isFinite(v) && v >= o.min && v <= o.max ? v : o.default;
+  }
+  if (stored) return { ...stored, settings };
+  return {
+    event,
+    enabled: def?.defaultEnabled ?? true,
+    in_app: true,
+    email: def?.defaultEmail ?? true,
+    roles: def?.defaultRoles ?? ["super_admin", "admin"],
+    settings,
+  };
 }
 
 /** Active internal staff (not provider portal users) holding any of the roles. */
@@ -73,7 +86,7 @@ export interface NotifyDeps {
   db: Kysely<Database>;
   config: Env;
   mailer?: Mailer | null;
-  rules?: Map<string, Rule>;
+  rules?: Map<string, StoredRule>;
 }
 
 export type NotifyResult =
@@ -94,7 +107,7 @@ export async function notify(deps: NotifyDeps, n: NotificationInput): Promise<No
     .executeTakeFirst();
   if (!claimed) return { status: "duplicate" };
 
-  const users = await recipientsFor(db, rule.roles);
+  const users = (await recipientsFor(db, rule.roles)).filter((u) => u.id !== n.excludeUserId);
   if (rule.in_app && users.length > 0) {
     await db
       .insertInto("notifications")
@@ -138,4 +151,16 @@ export async function notify(deps: NotifyDeps, n: NotificationInput): Promise<No
     emailed,
     ...(emailError ? { emailError } : {}),
   };
+}
+
+/**
+ * For events raised inside a request (sign-in lockout, user changes): send without making the
+ * request wait for email, and never fail the request because of a notification.
+ */
+export function notifyInBackground(
+  deps: NotifyDeps,
+  n: NotificationInput,
+  onError: (err: unknown) => void,
+): void {
+  void notify(deps, n).catch(onError);
 }

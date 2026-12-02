@@ -32,6 +32,7 @@ import { dayEnd, dayStart } from "../lead-query.js";
 import { syncSftpAccount } from "@lim/recordings";
 import type { AdminRouteOptions } from "./index.js";
 import { hubspotRouting } from "../hubspot-routing.js";
+import { notifyInBackground, type NotificationInput } from "@lim/notify";
 
 const cidr = z.string().refine((c) => {
   const [addr, bits] = c.split("/");
@@ -40,12 +41,24 @@ const cidr = z.string().refine((c) => {
   return fam > 0 && (bits === undefined || (/^\d+$/.test(bits) && Number(bits) <= max));
 }, "invalid CIDR");
 const idParam = z.object({ id: z.uuid() });
+const ROLE_NAMES: Record<string, string> = {
+  super_admin: "Super admin",
+  admin: "Administrator",
+  operator: "Operator",
+  analyst: "Analyst",
+  compliance: "Compliance",
+};
+const roleLabel = (r: string) => ROLE_NAMES[r] ?? r;
 const codeParam = z.object({ code: z.string().regex(/^[A-Z][A-Z0-9_]{2,15}$/) });
 
 export async function adminManageRoutes(app: FastifyInstance, opts: AdminRouteOptions) {
   const { db, config } = opts;
   const r = app.withTypeProvider<ZodTypeProvider>();
   const platformsPerm = requirePermission("platforms.manage", { internalOnly: true });
+  const tell = (req: Parameters<typeof actorOf>[0], n: Omit<NotificationInput, "excludeUserId">) =>
+    notifyInBackground({ db, config }, { ...n, excludeUserId: req.admin!.id }, (err) =>
+      req.log.warn({ err: err instanceof Error ? err.message : err }, "notification failed"),
+    );
 
   // --- Platforms ---------------------------------------------------------------
   r.get("/platforms", { preHandler: platformsPerm }, async () => {
@@ -332,7 +345,7 @@ export async function adminManageRoutes(app: FastifyInstance, opts: AdminRouteOp
     async (req, reply) => {
       const p = await db
         .selectFrom("platforms")
-        .select("id")
+        .select(["id", "code", "display_name"])
         .where("code", "=", req.params.code)
         .executeTakeFirst();
       if (!p) throw problems.notFound();
@@ -348,6 +361,13 @@ export async function adminManageRoutes(app: FastifyInstance, opts: AdminRouteOp
         },
         actorOf(req),
       );
+      tell(req, {
+        event: "api_key.issued",
+        dedupeKey: `api_key.issued:${issued.prefix}`,
+        title: `New API key for ${p.display_name} (${p.code})`,
+        body: `${req.admin!.email} issued API key ${issued.prefix} for ${p.display_name} (${p.code})${issued.expiresAt ? `, expiring ${issued.expiresAt.toISOString().slice(0, 10)}` : ""}.`,
+        link: `/sources/${p.code}`,
+      });
       reply.header("cache-control", "no-store");
       return reply.code(201).send({
         prefix: issued.prefix,
@@ -368,12 +388,20 @@ export async function adminManageRoutes(app: FastifyInstance, opts: AdminRouteOp
       const cred = await db
         .selectFrom("platform_api_credentials as c")
         .innerJoin("platforms as p", "p.id", "c.platform_id")
-        .select("c.id")
+        .select(["c.id", "p.code", "p.display_name"])
         .where("p.code", "=", req.params.code)
         .where("c.key_prefix", "=", req.params.prefix)
         .executeTakeFirst();
       if (!cred) throw problems.notFound();
       const ok = await revokeApiCredential(db, req.params.prefix, actorOf(req));
+      if (ok)
+        tell(req, {
+          event: "api_key.revoked",
+          dedupeKey: `api_key.revoked:${req.params.prefix}`,
+          title: `API key revoked for ${cred.display_name} (${cred.code})`,
+          body: `${req.admin!.email} revoked API key ${req.params.prefix} for ${cred.display_name} (${cred.code}). Requests with it are now refused.`,
+          link: `/sources/${cred.code}`,
+        });
       return { ok, revoked: ok };
     },
   );
@@ -806,6 +834,13 @@ export async function adminManageRoutes(app: FastifyInstance, opts: AdminRouteOp
         });
         return u;
       });
+      tell(req, {
+        event: "user.created",
+        dedupeKey: `user.created:${user.id}`,
+        title: `New user: ${user.email}`,
+        body: `${req.admin!.email} added ${req.body.name} (${user.email}) with the role ${req.body.roles.map(roleLabel).join(", ")}.`,
+        link: "/settings/users",
+      });
       reply.header("cache-control", "no-store");
       return reply.code(201).send({
         id: user.id,
@@ -896,6 +931,14 @@ export async function adminManageRoutes(app: FastifyInstance, opts: AdminRouteOp
           detail: { email: u.email, ...req.body },
         });
       });
+      if (req.body.roles)
+        tell(req, {
+          event: "user.roles_changed",
+          dedupeKey: `user.roles_changed:${u.id}:${req.id}`,
+          title: `Roles changed for ${u.email}`,
+          body: `${req.admin!.email} changed ${u.email}'s roles to ${req.body.roles.map(roleLabel).join(", ")}.`,
+          link: "/settings/users",
+        });
       return { ok: true };
     },
   );

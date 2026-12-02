@@ -12,6 +12,7 @@ import type { FastifyReply, FastifyRequest } from "fastify";
 import { sql, type Kysely } from "kysely";
 import type { Env } from "@lim/config";
 import { problems, type Permission } from "@lim/core";
+import { notifyInBackground } from "@lim/notify";
 import { writeAudit, type Database } from "@lim/db";
 
 export const SESSION_COOKIE = "lim_admin_session";
@@ -78,7 +79,7 @@ export interface LoginResult {
 /** Returns a session token, or null for any failure (unknown, wrong password, locked, disabled). */
 export async function login(
   db: Kysely<Database>,
-  config: AuthConfig,
+  config: Env,
   input: {
     email: string;
     password: string;
@@ -134,6 +135,20 @@ export async function login(
       })
       .where("id", "=", user.id)
       .execute();
+    if (lock) {
+      const until = Date.now() + config.ADMIN_LOCKOUT_MINUTES * 60_000;
+      notifyInBackground(
+        { db, config },
+        {
+          event: "account.locked",
+          dedupeKey: `account.locked:${user.id}:${Math.floor(until / 60_000)}`,
+          title: `Account locked: ${user.email}`,
+          body: `${user.email} was locked after ${config.ADMIN_LOCKOUT_THRESHOLD} failed sign-ins. It unlocks automatically after ${config.ADMIN_LOCKOUT_MINUTES} minutes, or can be unlocked in Settings → Users & access. If this wasn't them, someone may be guessing the password.`,
+          link: "/settings/users",
+        },
+        () => {},
+      );
+    }
     return fail(lock ? "wrong_password_locked" : "wrong_password");
   }
 

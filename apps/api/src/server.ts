@@ -7,6 +7,7 @@
 import { ConfigError, loadConfig } from "@lim/config";
 import { createDb } from "@lim/db";
 import { createBoss, ensureQueues } from "@lim/jobs";
+import { runWorkerCheck } from "@lim/notify";
 import { buildApp } from "./app.js";
 
 async function main(): Promise<void> {
@@ -25,11 +26,20 @@ async function main(): Promise<void> {
   const app = await buildApp({ config, db, boss });
   log = app.log;
 
+  // The worker cannot report its own outage, so the API checks its heartbeat every 5 minutes.
+  const workerCheck = setInterval(() => {
+    runWorkerCheck({ db, config }).catch((err: unknown) =>
+      app.log.warn({ err: err instanceof Error ? err.message : err }, "worker check failed"),
+    );
+  }, 5 * 60_000);
+  workerCheck.unref();
+
   let shuttingDown = false;
   const shutdown = async (signal: string) => {
     if (shuttingDown) return;
     shuttingDown = true;
     app.log.info({ signal }, "shutting down");
+    clearInterval(workerCheck);
     try {
       await app.close();
       await boss.stop({ graceful: true, timeout: 10_000 });
