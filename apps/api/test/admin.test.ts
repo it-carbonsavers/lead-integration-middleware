@@ -482,6 +482,54 @@ describe("management", () => {
     ).toBe(422);
   });
 
+  it("deletes a suspended source that never sent anything, with its keys and logins", async () => {
+    await admin.post("/platforms", { organisation: "org", code: "DELME", display_name: "Test" });
+    const token = (await admin.post("/platforms/DELME/keys", { label: "test" })).json()
+      .token as string;
+    await admin.post("/platforms/DELME/users", { email: "portal@delme.test", name: "Portal" });
+
+    // Must be suspended first.
+    expect((await admin.del("/platforms/DELME")).statusCode).toBe(409);
+    await admin.patch("/platforms/DELME", { status: "suspended" });
+    // Not for analysts.
+    const analyst = as((await loginAs("analyst@test.local")).cookie);
+    expect((await analyst.del("/platforms/DELME")).statusCode).toBe(403);
+
+    expect((await admin.del("/platforms/DELME")).statusCode).toBe(200);
+    expect(
+      (await admin.get("/platforms")).json().items.map((p: { code: string }) => p.code),
+    ).not.toContain("DELME");
+    expect(
+      (await app.inject({ url: "/v1/ping", headers: { authorization: `Bearer ${token}` } }))
+        .statusCode,
+    ).toBe(401);
+    expect(
+      await t.db
+        .selectFrom("admin_users")
+        .select("id")
+        .where("email", "=", "portal@delme.test")
+        .executeTakeFirst(),
+    ).toBeUndefined();
+    const audit = await t.db
+      .selectFrom("audit_log")
+      .select("detail")
+      .where("action", "=", "platform.deleted")
+      .executeTakeFirstOrThrow();
+    expect(audit.detail).toMatchObject({ code: "DELME", name: "Test" });
+    expect((await admin.del("/platforms/DELME")).statusCode).toBe(404);
+  });
+
+  it("refuses to delete a source that has leads", async () => {
+    await admin.patch("/platforms/PRVA", { status: "suspended" });
+    const res = await admin.del("/platforms/PRVA");
+    await admin.patch("/platforms/PRVA", { status: "active" });
+    expect(res.statusCode).toBe(409);
+    expect(res.json().detail).toContain("leads");
+    expect(
+      (await admin.get("/platforms")).json().items.map((p: { code: string }) => p.code),
+    ).toContain("PRVA");
+  });
+
   it("updates agents and tests destinations without contacting HubSpot", async () => {
     const agent = (await admin.get("/agents")).json().items[0];
     expect(

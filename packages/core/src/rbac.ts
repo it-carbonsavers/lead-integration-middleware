@@ -74,6 +74,7 @@ export type AuditAction =
   | "organisation.created"
   | "platform.created"
   | "platform.updated"
+  | "platform.deleted"
   | "platform.suspended"
   | "platform.activated"
   | "platform.credential_issued"

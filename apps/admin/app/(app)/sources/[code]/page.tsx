@@ -2,9 +2,9 @@
 
 import Link from "next/link";
 import { Suspense, useState } from "react";
-import { useParams, useSearchParams } from "next/navigation";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { KeyRound, Plus, UserPlus, Users } from "lucide-react";
-import { api } from "@/lib/api";
+import { api, ApiError } from "@/lib/api";
 import { can, useMe } from "@/lib/me";
 import { RecordingHealth, type Source } from "@/components/sources";
 import { SourceRecordings } from "@/components/source-recordings";
@@ -756,7 +756,47 @@ function SettingsTab({ s, onChanged }: { s: Source; onChanged: () => Promise<voi
           </Button>
         </div>
       </Card>
+      {s.status === "suspended" && <DeleteSourceCard s={s} onError={setError} />}
     </div>
+  );
+}
+
+/** Only a source that never sent anything can be deleted; the API refuses otherwise. */
+function DeleteSourceCard({ s, onError }: { s: Source; onError: (e: unknown) => void }) {
+  const router = useRouter();
+  const [refused, setRefused] = useState<string | null>(null);
+  return (
+    <Card title="Delete this source">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="max-w-xl text-sm text-slate-600">
+          For a test or mistaken source that never sent leads or recordings. Its API keys and portal
+          logins are deleted too. This cannot be undone. A source with data stays suspended instead.
+        </p>
+        <Button
+          variant="danger"
+          onClick={async () => {
+            if (
+              !confirm(
+                `Delete ${s.display_name} (${s.code})? Its API keys and portal logins are deleted too. This cannot be undone.`,
+              )
+            )
+              return;
+            setRefused(null);
+            try {
+              await api.del(`/platforms/${s.code}`);
+              router.replace("/sources");
+            } catch (e) {
+              // A refusal (the source has data) is explained here; anything else goes to the banner.
+              if (e instanceof ApiError && e.status === 409 && e.detail) setRefused(e.detail);
+              else onError(e);
+            }
+          }}
+        >
+          Delete source
+        </Button>
+      </div>
+      {refused && <p className="mt-3 text-sm text-red-700">{refused}</p>}
+    </Card>
   );
 }
 
