@@ -39,19 +39,32 @@ export async function adminNotificationRoutes(app: FastifyInstance, opts: AdminR
     "/notifications",
     {
       schema: {
-        querystring: z.object({ limit: z.coerce.number().int().min(1).max(100).default(20) }),
+        querystring: z.object({
+          limit: z.coerce.number().int().min(1).max(100).default(20),
+          offset: z.coerce.number().int().min(0).max(100_000).default(0),
+          unread: z.enum(["true", "false"]).optional(),
+          group: z.enum(NOTIFICATION_GROUPS as [string, ...string[]]).optional(),
+        }),
       },
     },
     async (req) => {
       const userId = req.admin!.id;
-      const [items, unread] = await Promise.all([
-        db
-          .selectFrom("notifications")
+      const { limit, offset, unread, group } = req.query;
+      let list = db.selectFrom("notifications").where("user_id", "=", userId);
+      if (unread === "true") list = list.where("read_at", "is", null);
+      if (group) {
+        const keys = NOTIFICATION_EVENTS.filter((e) => e.group === group).map((e) => e.key);
+        list = list.where("event", "in", keys);
+      }
+      const [items, total, unreadCount] = await Promise.all([
+        list
           .select(["id", "event", "title", "body", "link", "created_at", "read_at"])
-          .where("user_id", "=", userId)
           .orderBy("created_at", "desc")
-          .limit(req.query.limit)
+          .orderBy("id", "desc")
+          .limit(limit)
+          .offset(offset)
           .execute(),
+        list.select((eb) => eb.fn.countAll<number>().as("n")).executeTakeFirstOrThrow(),
         db
           .selectFrom("notifications")
           .select((eb) => eb.fn.countAll<number>().as("n"))
@@ -59,7 +72,7 @@ export async function adminNotificationRoutes(app: FastifyInstance, opts: AdminR
           .where("read_at", "is", null)
           .executeTakeFirstOrThrow(),
       ]);
-      return { items, unread: Number(unread.n) };
+      return { items, total: Number(total.n), unread: Number(unreadCount.n) };
     },
   );
 

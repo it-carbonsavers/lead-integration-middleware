@@ -187,6 +187,27 @@ describe("notification API", () => {
     expect((await inbox(superId)).every((n) => n.read_at === null)).toBe(true);
   });
 
+  it("filters my notifications by unread and type, with paging", async () => {
+    const sup = await as("super@example.test");
+    const all = (await sup.get("/notifications?limit=1")).json();
+    expect(all.items).toHaveLength(1);
+    expect(all.total).toBeGreaterThan(1);
+    const unread = (await sup.get("/notifications?unread=true&limit=100")).json();
+    expect(unread.items.every((n: { read_at: string | null }) => n.read_at === null)).toBe(true);
+    expect(unread.total).toBe(unread.unread);
+    const keys = (await sup.get("/notifications?group=Keys%20and%20access&limit=100")).json();
+    expect(keys.items.length).toBeGreaterThan(0);
+    expect(
+      keys.items.every(
+        (n: { event: string }) =>
+          n.event.startsWith("api_key") || n.event.startsWith("source.no_key"),
+      ),
+    ).toBe(true);
+    const page2 = (await sup.get("/notifications?limit=1&offset=1")).json();
+    expect(page2.items[0].id).not.toBe(all.items[0].id);
+    expect((await sup.get("/notifications?group=Nope")).statusCode).toBe(422);
+  });
+
   it("saves my email preference", async () => {
     const op = await as("operator@example.test");
     expect((await op.get("/notifications/preferences")).json()).toMatchObject({
