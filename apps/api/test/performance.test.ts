@@ -123,6 +123,8 @@ beforeAll(async () => {
     proposal_sent_at: new Date(),
     sold: true,
     sold_at: new Date(),
+    approved_at: new Date(Date.now() + 2 * 86_400_000),
+    installed_at: new Date(Date.now() + 5 * 86_400_000),
     sale_value: 9000,
     sale_value_field: "total_amount",
     quote_value: 9000,
@@ -168,6 +170,10 @@ describe("performance reports", () => {
       interested: 3,
       proposal_sent: 3,
       sold: 2,
+      // One of the two sales is installed, the other is awaiting install.
+      installed: 1,
+      install_rate_pct: 50,
+      avg_days_to_install: 5,
       lost: 1,
       sale_value: 9000,
       sold_with_value: 1,
@@ -215,6 +221,7 @@ describe("performance reports", () => {
     const lines = res.body.trim().split("\r\n");
     expect(lines).toHaveLength(6);
     expect(lines[0]).toContain("lead_ref,source,campaign");
+    expect(lines[0]).toContain(",sold,approved,installed,");
     expect(res.body).toContain(",sold,");
     expect(res.body).toContain("9000");
     expect(res.body).not.toContain("Test");
@@ -233,6 +240,11 @@ describe("performance reports", () => {
     expect(sold.total).toBe(2);
     expect(sold.items[0]).toMatchObject({ name: "Test Lead", outcome: "sold", platform: "PRVA" });
     expect((await list("step=proposal_sent")).total).toBe(3);
+    const installed = await list("step=installed");
+    expect(installed.total).toBe(1);
+    expect(installed.items[0].installed_at).toBeTruthy();
+    expect(installed.items[0].approved_at).toBeTruthy();
+    expect((await list("step=awaiting_install")).total).toBe(1);
     expect((await list("outcome=disqualified")).total).toBe(1);
     const lost = (await list("lost_reason=Price")).items;
     expect(lost).toHaveLength(1);

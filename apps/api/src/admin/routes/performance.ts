@@ -60,7 +60,16 @@ const performanceQuery = leadFilterSchema.pick({ from: true, to: true, platform:
 type PerformanceQuery = z.infer<typeof performanceQuery>;
 
 const NO_REASON = "No reason given";
-const STEPS = ["called", "contacted", "interested", "proposal_sent", "sold", "lost"] as const;
+const STEPS = [
+  "called",
+  "contacted",
+  "interested",
+  "proposal_sent",
+  "sold",
+  "installed",
+  "awaiting_install",
+  "lost",
+] as const;
 
 /** Which leads to list: a funnel step, a lost or disqualification reason (plus the page filters). */
 const leadListQuery = performanceQuery.extend({
@@ -126,6 +135,8 @@ const creditedOutcomes = sql`(
     CASE WHEN x.credited THEN x.lost_reason END AS lost_reason,
     x.credited AND x.sold AS sold,
     CASE WHEN x.credited THEN x.sold_at END AS sold_at,
+    CASE WHEN x.credited AND x.sold THEN x.approved_at END AS approved_at,
+    CASE WHEN x.credited AND x.sold THEN x.installed_at END AS installed_at,
     CASE WHEN x.credited THEN x.sale_value_field END AS sale_value_field,
     x.credited AND x.deal_linked AS deal_linked,
     -- Values: every deal credited to the lead once synced, else its main deal.
@@ -156,6 +167,7 @@ const interested = sql<boolean>`(o.sold OR o.deal_count > 0 OR ${qualifiedStage}
 const contacted = sql<boolean>`(${interested} OR o.calls_connected > 0
   OR o.lead_stage ILIKE '%connected%' OR o.lead_stage ILIKE '%call-back%' OR o.lead_stage ILIKE '%call back%')`;
 const proposal = sql<boolean>`(o.sold OR o.proposal_sent_at IS NOT NULL OR o.deal_stage ILIKE '%proposal sent%')`;
+const installed = sql<boolean>`(o.sold AND o.installed_at IS NOT NULL)`;
 
 /** One outcome per lead: the furthest point it reached, or why it stopped. */
 const outcomeOf = sql<Outcome>`CASE
@@ -187,7 +199,18 @@ const funnel = () => [
   sql<number>`count(*) FILTER (WHERE ${interested})::int`.as("interested"),
   sql<number>`count(*) FILTER (WHERE ${proposal})::int`.as("proposal_sent"),
   sql<number>`count(*) FILTER (WHERE o.sold)::int`.as("sold"),
+  // Sold leads split by whether the job is installed (HubSpot installation_date).
+  sql<number>`count(*) FILTER (WHERE ${installed})::int`.as("installed"),
   sql<number>`count(*) FILTER (WHERE o.lost)::int`.as("lost"),
+  // Average days from the lead arriving to the sale, and from the sale to the install.
+  sql<number | null>`round((avg(extract(epoch FROM o.sold_at - leads.received_at)) FILTER (
+    WHERE o.sold AND o.sold_at >= leads.received_at) / 86400)::numeric, 1)::float`.as(
+    "avg_days_to_sale",
+  ),
+  sql<number | null>`round((avg(extract(epoch FROM o.installed_at - o.sold_at)) FILTER (
+    WHERE ${installed} AND o.installed_at >= o.sold_at) / 86400)::numeric, 1)::float`.as(
+    "avg_days_to_install",
+  ),
   // Values add up every deal credited to the leads (each deal once), see creditedOutcomes.
   sql<number>`coalesce(sum(o.sold_deals), 0)::int`.as("sold_deals"),
   sql<number>`coalesce(sum(o.sold_deals_with_value), 0)::int`.as("sold_with_value"),
@@ -205,7 +228,10 @@ interface FunnelRow {
   interested: number;
   proposal_sent: number;
   sold: number;
+  installed: number;
   lost: number;
+  avg_days_to_sale: number | null;
+  avg_days_to_install: number | null;
   sold_deals: number;
   sold_with_value: number;
   sale_value: number;
@@ -218,6 +244,7 @@ const rates = (f: FunnelRow) => ({
   contact_rate_pct: pct(f.contacted, f.received),
   conversion_rate_pct: pct(f.sold, f.received),
   proposal_to_sale_pct: pct(f.sold, f.proposal_sent),
+  install_rate_pct: pct(f.installed, f.sold),
   value_per_lead: f.received ? Math.round((f.sale_value / f.received) * 100) / 100 : null,
   value_coverage_pct: pct(f.sold_with_value, f.sold_deals),
 });
@@ -383,6 +410,8 @@ export async function adminPerformanceRoutes(app: FastifyInstance, opts: AdminRo
         interested,
         proposal_sent: proposal,
         sold: sql<boolean>`o.sold`,
+        installed,
+        awaiting_install: sql<boolean>`(o.sold AND o.installed_at IS NULL)`,
         lost: sql<boolean>`o.lost`,
       } as const;
       if (q.step) qb = qb.where(stepRule[q.step]);
@@ -420,6 +449,8 @@ export async function adminPerformanceRoutes(app: FastifyInstance, opts: AdminRo
           "o.proposal_sent_at",
           "o.lost_reason",
           "o.sold_at",
+          "o.approved_at",
+          "o.installed_at",
           "o.sale_value",
           "o.quote_value",
           "o.products",
@@ -496,6 +527,12 @@ export async function adminPerformanceRoutes(app: FastifyInstance, opts: AdminRo
           ),
           "o.lost_reason",
           sql<string | null>`to_char(o.sold_at AT TIME ZONE ${tz}, 'YYYY-MM-DD')`.as("sold"),
+          sql<string | null>`to_char(o.approved_at AT TIME ZONE ${tz}, 'YYYY-MM-DD')`.as(
+            "approved",
+          ),
+          sql<string | null>`to_char(o.installed_at AT TIME ZONE ${tz}, 'YYYY-MM-DD')`.as(
+            "installed",
+          ),
           "o.sale_value",
           "o.quote_value",
           "o.deal_ids",
@@ -530,6 +567,8 @@ export async function adminPerformanceRoutes(app: FastifyInstance, opts: AdminRo
         "proposal_sent",
         "lost_reason",
         "sold",
+        "approved",
+        "installed",
         "sale_value",
         "quote_value",
         "hubspot_deal_ids",
@@ -556,6 +595,8 @@ export async function adminPerformanceRoutes(app: FastifyInstance, opts: AdminRo
             row.proposal_sent,
             row.lost_reason,
             row.sold,
+            row.approved,
+            row.installed,
             row.sale_value,
             row.quote_value,
             row.deal_ids,

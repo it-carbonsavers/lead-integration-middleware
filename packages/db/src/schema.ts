@@ -326,6 +326,10 @@ export interface LeadDealsTable {
   lost: Generated<boolean>;
   sold: Generated<boolean>;
   sold_at: Date | null;
+  /** HubSpot deal approval_date. */
+  approved_at: Date | null;
+  /** HubSpot deal installation_date: set once the job is installed. */
+  installed_at: Date | null;
   sale_value: ColumnType<string | null, number | string | null, number | string | null>;
   quote_value: ColumnType<string | null, number | string | null, number | string | null>;
   synced_at: Timestamp;
@@ -352,6 +356,10 @@ export interface LeadOutcomesTable {
   lost_reason: string | null;
   sold: Generated<boolean>;
   sold_at: Date | null;
+  /** HubSpot deal approval_date. */
+  approved_at: Date | null;
+  /** HubSpot deal installation_date: set once the job is installed. */
+  installed_at: Date | null;
   /** numeric: returned as a string by node-postgres. */
   sale_value: ColumnType<string | null, number | string | null, number | string | null>;
   sale_value_field: "total_amount" | "amount" | null;

@@ -887,14 +887,23 @@ export function Modal({
 export function BarList({
   items,
 }: {
-  items: { label: ReactNode; value: number; href?: string; sub?: ReactNode }[];
+  items: {
+    label: ReactNode;
+    value: number;
+    href?: string;
+    sub?: ReactNode;
+    /** A breakdown of the row above it: shown indented. */
+    indent?: boolean;
+    tone?: "emerald" | "teal" | "amber";
+  }[];
 }) {
   const max = Math.max(1, ...items.map((i) => i.value));
+  const bar = { emerald: "bg-emerald-500", teal: "bg-teal-600", amber: "bg-amber-400" };
   return (
     <ul className="space-y-4">
       {items.map((i, idx) => {
         const row = (
-          <div>
+          <div className={i.indent ? "ml-4 border-l-2 border-slate-200 pl-4" : undefined}>
             <div className="mb-1.5 flex items-center justify-between text-sm">
               <span className="truncate text-slate-700">{i.label}</span>
               <span className="ml-3 font-medium tabular-nums text-slate-900">
@@ -903,7 +912,7 @@ export function BarList({
             </div>
             <div className="h-2 rounded-full bg-slate-100">
               <div
-                className="h-2 rounded-full bg-emerald-500"
+                className={cx("h-2 rounded-full", bar[i.tone ?? "emerald"])}
                 style={{ width: `${Math.max(2, Math.round((i.value / max) * 100))}%` }}
               />
             </div>
@@ -911,7 +920,7 @@ export function BarList({
           </div>
         );
         return (
-          <li key={idx}>
+          <li key={idx} className={i.indent ? "!mt-2.5" : undefined}>
             {i.href ? (
               <Link href={i.href} className="block rounded-lg hover:opacity-80">
                 {row}

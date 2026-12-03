@@ -189,6 +189,26 @@ describe("runOutcomeSync", () => {
     const again = await outcome(delivered);
     expect(again!.calls_attempted).toBe(4);
     expect(again!.sold_at?.getTime()).toBe(firstSold!.getTime());
+
+    // Once HubSpot has the sale, approval and installation dates, they are stored.
+    fake.deals.set("500", {
+      ...fake.deals.get("500")!,
+      sale_date: "2026-11-08",
+      approval_date: "2026-11-15",
+      installation_date: "2026-11-30",
+    });
+    await runOutcomeSync(deps(fake));
+    const dated = await outcome(delivered);
+    expect(dated!.sold_at?.toISOString()).toBe("2026-11-08T00:00:00.000Z");
+    expect(dated!.approved_at?.toISOString()).toBe("2026-11-15T00:00:00.000Z");
+    expect(dated!.installed_at?.toISOString()).toBe("2026-11-30T00:00:00.000Z");
+    const deal = await t.db
+      .selectFrom("lead_deals")
+      .select(["installed_at"])
+      .where("lead_id", "=", delivered)
+      .where("deal_id", "=", "500")
+      .executeTakeFirstOrThrow();
+    expect(deal.installed_at?.toISOString()).toBe("2026-11-30T00:00:00.000Z");
   });
 
   it("records a HubSpot failure without throwing, and keeps deal data when deals are unreadable", async () => {

@@ -8,7 +8,8 @@
  *  1. Credit deals linked to the HubSpot Lead, or deals of the same contact created after the
  *     lead was received. Older deals of returning customers are never credited.
  *  2. (applied by the reports) report by the date the lead was received.
- *  3. A sale is a deal in an Assessments or Installations pipeline, not the "won" flag.
+ *  3. A sale is a deal in an Assessments or Installations pipeline, or one with a sale_date (or
+ *     installation_date) filled in, not the "won" flag. The sale date is sale_date when set.
  *     Sale value: total_amount, falling back to amount when it is empty.
  */
 
@@ -31,8 +32,15 @@ export interface DealOutcome {
   lost: boolean;
   lostReason: string | null;
   sold: boolean;
-  /** Earliest date the deal entered a stage of its (sold) pipeline, when HubSpot records it. */
+  /**
+   * The deal's sale_date; for older deals without one, the earliest date the deal entered a
+   * stage of its (sold) pipeline, when HubSpot records it.
+   */
   soldAt: Date | null;
+  /** The deal's approval_date. */
+  approvedAt: Date | null;
+  /** The deal's installation_date: the job is installed. */
+  installedAt: Date | null;
   saleValue: number | null;
   saleValueField: "total_amount" | "amount" | null;
   /** What was quoted (total_amount, else amount), whether or not the deal is sold. */
@@ -124,6 +132,9 @@ const DEAL_PROPERTIES = [
   "hs_is_closed_lost",
   "total_amount",
   "amount",
+  "sale_date",
+  "approval_date",
+  "installation_date",
 ];
 /**
  * Product fields, read from the HubSpot Lead; older leads that only have them on the contact fall
@@ -485,7 +496,10 @@ export function toDealOutcome(
   const pipeline = pipelines.find((x) => x.id === pipelineId);
   const stageLabel = pipeline?.stages.find((s) => s.id === stageId)?.label ?? stageId;
   const soldPipeline = soldPipelines.find((x) => x.id === pipelineId);
-  const sold = !!soldPipeline;
+  const saleDate = date(p["sale_date"]);
+  const installedAt = date(p["installation_date"]);
+  // Sold: in a sold pipeline, or a sale (or installation) date is filled in on the deal.
+  const sold = !!soldPipeline || !!saleDate || !!installedAt;
   const entered = soldPipeline
     ? soldPipeline.stages
         .map((s) => date(p[`hs_v2_date_entered_${s.id}`]))
@@ -503,7 +517,11 @@ export function toDealOutcome(
     lost,
     lostReason: lost ? text(p["closed_lost_reason"]) : null,
     sold,
-    soldAt: entered.length ? new Date(Math.min(...entered.map((x) => x.getTime()))) : null,
+    soldAt:
+      saleDate ??
+      (entered.length ? new Date(Math.min(...entered.map((x) => x.getTime()))) : null),
+    approvedAt: date(p["approval_date"]),
+    installedAt: sold ? installedAt : null,
     saleValue: sold ? sale.value : null,
     saleValueField: sold ? sale.field : null,
     quoteValue: sale.value,

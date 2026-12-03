@@ -37,7 +37,10 @@ interface Funnel {
   interested: number;
   proposal_sent: number;
   sold: number;
+  installed: number;
   lost: number;
+  avg_days_to_sale: number | null;
+  avg_days_to_install: number | null;
   sold_with_value: number;
   sale_value: number;
   quoted_value: number;
@@ -45,6 +48,7 @@ interface Funnel {
   contact_rate_pct: number | null;
   conversion_rate_pct: number | null;
   proposal_to_sale_pct: number | null;
+  install_rate_pct: number | null;
   value_per_lead: number | null;
   value_coverage_pct: number | null;
 }
@@ -87,6 +91,7 @@ const money = (v: number | null) =>
     ? "—"
     : v.toLocaleString("en-AU", { style: "currency", currency: "AUD", maximumFractionDigits: 0 });
 const iso = (d: Date) => d.toISOString().slice(0, 10);
+const days = (n: number) => `avg ${n} ${n === 1 ? "day" : "days"}`;
 
 function View() {
   const me = useMe();
@@ -177,6 +182,8 @@ function View() {
   );
   const step = (n: number) =>
     t && t.received ? `${Math.round((n / t.received) * 100)}% of leads` : undefined;
+  const ofSold = (n: number) =>
+    t && t.sold ? `${Math.round((n / t.sold) * 100)}% of sold` : undefined;
 
   return (
     <>
@@ -308,7 +315,7 @@ function View() {
       )}
       <ErrorBanner error={summary.error ?? providers.error} />
 
-      <div className="mb-8 grid grid-cols-2 gap-4 lg:grid-cols-3 xl:grid-cols-5">
+      <div className="mb-8 grid grid-cols-2 gap-4 lg:grid-cols-3 2xl:grid-cols-6">
         {!t ? (
           summary.error ? null : (
             <StatCardsSkeleton />
@@ -331,7 +338,14 @@ function View() {
             <StatCard
               label="Sold"
               value={t.sold.toLocaleString()}
-              hint={`${p(t.conversion_rate_pct)} of leads · ${p(t.proposal_to_sale_pct)} of proposals`}
+              hint={`${p(t.conversion_rate_pct)} of leads · ${p(t.proposal_to_sale_pct)} of proposals${t.avg_days_to_sale !== null ? ` · ${days(t.avg_days_to_sale)} from lead` : ""}`}
+              tone="emerald"
+              loading={summary.refreshing}
+            />
+            <StatCard
+              label="Installed"
+              value={t.installed.toLocaleString()}
+              hint={`${p(t.install_rate_pct)} of sales · ${(t.sold - t.installed).toLocaleString()} awaiting install${t.avg_days_to_install !== null ? ` · ${days(t.avg_days_to_install)} from sale` : ""}`}
               tone="emerald"
               loading={summary.refreshing}
             />
@@ -396,6 +410,22 @@ function View() {
                   sub: step(t.sold),
                   href: drillHref({ step: "sold" }),
                 },
+                {
+                  label: "Installed",
+                  value: t.installed,
+                  sub: ofSold(t.installed),
+                  href: drillHref({ step: "installed" }),
+                  indent: true,
+                  tone: "teal",
+                },
+                {
+                  label: "Awaiting install",
+                  value: t.sold - t.installed,
+                  sub: ofSold(t.sold - t.installed),
+                  href: drillHref({ step: "awaiting_install" }),
+                  indent: true,
+                  tone: "amber",
+                },
               ]}
             />
           )}
@@ -442,7 +472,7 @@ function View() {
         >
           {!providers.data ? (
             providers.error ? null : (
-              <TableSkeleton cols={9} rows={4} />
+              <TableSkeleton cols={11} rows={4} />
             )
           ) : sorted.length === 0 ? (
             <EmptyState icon={Trophy} title="No delivered leads in this period" />
@@ -456,6 +486,7 @@ function View() {
                   <Th className="text-right">Interested</Th>
                   <Th className="text-right">Proposals</Th>
                   <Th className="text-right">Sold</Th>
+                  <Th className="text-right">Installed</Th>
                   <Th className="text-right">Conversion</Th>
                   <Th className="text-right">Quoted</Th>
                   <Th className="text-right">Sale value</Th>
@@ -494,6 +525,11 @@ function View() {
                       {r.sold}
                     </CountLink>
                   </Td>
+                  <Td className="text-right">
+                    <CountLink href={drillHref({ source: r.platform, step: "installed" })}>
+                      {r.installed}
+                    </CountLink>
+                  </Td>
                   <Td className="text-right font-medium tabular-nums">
                     {p(r.conversion_rate_pct)}
                   </Td>
@@ -516,7 +552,7 @@ function View() {
       >
         {!summary.data ? (
           summary.error ? null : (
-            <TableSkeleton cols={7} rows={4} />
+            <TableSkeleton cols={8} rows={4} />
           )
         ) : summary.data.by_product.length === 0 ? (
           <EmptyState icon={Trophy} title="No delivered leads in this period" />
@@ -528,6 +564,7 @@ function View() {
                 <Th className="text-right">Delivered</Th>
                 <Th className="text-right">Proposals</Th>
                 <Th className="text-right">Sold</Th>
+                <Th className="text-right">Installed</Th>
                 <Th className="text-right">Conversion</Th>
                 <Th className="text-right">Quoted</Th>
                 <Th className="text-right">Sale value</Th>
@@ -547,6 +584,7 @@ function View() {
                 <Td className="text-right tabular-nums">{r.received.toLocaleString()}</Td>
                 <Td className="text-right tabular-nums">{r.proposal_sent.toLocaleString()}</Td>
                 <Td className="text-right tabular-nums">{r.sold.toLocaleString()}</Td>
+                <Td className="text-right tabular-nums">{r.installed.toLocaleString()}</Td>
                 <Td className="text-right font-medium tabular-nums">{p(r.conversion_rate_pct)}</Td>
                 <Td className="text-right tabular-nums">{money(r.quoted_value)}</Td>
                 <Td className="text-right tabular-nums">{money(r.sale_value)}</Td>
@@ -616,11 +654,13 @@ function View() {
       {summary.data && (
         <p className="mt-4 text-xs text-slate-500">
           Dates use the {summary.data.range.timezone} time zone. A sale is a deal that reached an
-          Assessments or Installations pipeline; its value is the quote total, or the deal amount
-          when there is no quote total. Quoted value is the same figure for every proposal sent,
-          sold or not. Retargeting leads have an applied campaign other than Referral in HubSpot and
-          are shown apart from new leads. Campaigns are the Applied Campaign/Discount in HubSpot and
-          any campaign the lead provider sent with the lead.
+          Assessments or Installations pipeline or has a Sale Date in HubSpot (the sale date is that
+          date when set); it is installed once the deal has an Installation Date. Its value is the
+          quote total, or the deal amount when there is no quote total. Quoted value is the same
+          figure for every proposal sent, sold or not. Retargeting leads have an applied campaign
+          other than Referral in HubSpot and are shown apart from new leads. Campaigns are the
+          Applied Campaign/Discount in HubSpot and any campaign the lead provider sent with the
+          lead.
           {sync?.last_run_at ? ` Last read from HubSpot ${fmtDate(sync.last_run_at)}.` : ""}
         </p>
       )}
@@ -635,6 +675,8 @@ const STEP_LABEL: Record<string, string> = {
   interested: "Interested (deal created)",
   proposal_sent: "Proposal sent",
   sold: "Sold",
+  installed: "Installed",
+  awaiting_install: "Sold, awaiting install",
 };
 
 function CountLink({ href, children }: { href: string; children: React.ReactNode }) {
@@ -660,6 +702,8 @@ interface PerfLead {
   lost_reason: string | null;
   disqualification_reason: string | null;
   sold_at: string | null;
+  approved_at: string | null;
+  installed_at: string | null;
   sale_value: number | null;
   quote_value: number | null;
   products: string[] | null;
@@ -773,6 +817,20 @@ function LeadList({
                     )}
                     {l.sold_at && (
                       <div className="text-xs text-slate-500">Sold {fmtDate(l.sold_at, false)}</div>
+                    )}
+                    {l.approved_at && (
+                      <div className="text-xs text-slate-500">
+                        Approved {fmtDate(l.approved_at, false)}
+                      </div>
+                    )}
+                    {l.installed_at ? (
+                      <div className="text-xs text-teal-700">
+                        Installed {fmtDate(l.installed_at, false)}
+                      </div>
+                    ) : (
+                      l.outcome === "sold" && (
+                        <div className="text-xs text-amber-700">Awaiting install</div>
+                      )
                     )}
                   </Td>
                   <Td>
