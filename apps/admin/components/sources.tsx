@@ -10,6 +10,7 @@ export interface Source {
   organisation: string;
   active_keys: number;
   lead_count: number;
+  delivered_count: number;
   leads_30d: number;
   delivered_30d: number;
   last_lead_at: string | null;

@@ -87,6 +87,9 @@ export async function adminManageRoutes(app: FastifyInstance, opts: AdminRouteOp
         sql<number>`(SELECT count(*)::int FROM leads l WHERE l.platform_id = p.id)`.as(
           "lead_count",
         ),
+        sql<number>`(SELECT count(*)::int FROM leads l WHERE l.platform_id = p.id AND l.status = 'delivered')`.as(
+          "delivered_count",
+        ),
         sql<number>`(SELECT count(*)::int FROM admin_users u WHERE u.platform_id = p.id AND u.status = 'active')`.as(
           "portal_users",
         ),
