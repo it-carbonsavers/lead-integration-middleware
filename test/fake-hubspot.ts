@@ -24,10 +24,6 @@ export class FakeHubSpot {
   calls: { method: string; path: string; body: unknown; auth: string | null }[] = [];
   /** When true, newly created contacts are not returned by search (HubSpot index lag). */
   searchLag = false;
-  /** Options of the contact dropdown lead_companyv2; null = the property does not exist. */
-  leadCompanyOptions: { label: string; value: string }[] | null = [
-    { label: "TEST Provider", value: "test_provider" },
-  ];
   private nextId = 1000;
   private failures: Failure[] = [];
   private unsearchable = new Set<string>();
@@ -63,10 +59,6 @@ export class FakeHubSpot {
     }
 
     const p = u.pathname;
-    if (method === "GET" && p === "/crm/v3/properties/contacts/lead_companyv2")
-      return this.leadCompanyOptions
-        ? json(200, { name: "lead_companyv2", options: this.leadCompanyOptions })
-        : json(404, { category: "OBJECT_NOT_FOUND" });
     if (method === "GET" && p === "/crm/v3/objects/contacts")
       return json(200, { results: this.contacts.slice(0, 1) });
 
@@ -119,6 +111,12 @@ export class FakeHubSpot {
       };
       this.leads.push(l);
       return json(201, l);
+    }
+    if (method === "PATCH" && p.startsWith("/crm/v3/objects/leads/")) {
+      const l = this.leads.find((x) => x.id === p.split("/").pop());
+      if (!l) return json(404, { category: "OBJECT_NOT_FOUND" });
+      Object.assign(l.properties, body.properties);
+      return json(200, l);
     }
     if (p.includes("/deals")) throw new Error("adapter must never touch deals");
     return json(404, { category: "OBJECT_NOT_FOUND" });

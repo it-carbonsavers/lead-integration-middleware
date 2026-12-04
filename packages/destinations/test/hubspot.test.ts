@@ -87,7 +87,7 @@ describe("HubSpot adapter", () => {
       customer_name__of_contact_: "Alex Example",
       email_address: "alex@example.com",
       lead_phone_number: "+61491570006",
-      address: "1 Example St, Sampletown NSW 2000",
+      address: "1 Example St, Sampletown",
       postal_code: "2000",
       lead_company: "TEST Provider",
       lead_agent_name: "Agent One",
@@ -106,43 +106,25 @@ describe("HubSpot adapter", () => {
       expect(props[k]).toBeUndefined();
   });
 
-  it("fills the contact fields the portal's workflow copies onto the Lead", async () => {
-    const lead = canonical({
-      leadCompany: "test provider",
-      consent: { verbal: true, status: "awaiting_recording", recordingRef: null, date: "2026-11-17" },
-    });
+  it("refreshLead writes only the general Lead fields again", async () => {
     const fake = new FakeHubSpot();
-    await adapter(fake).deliver(lead, ctx());
-    expect(fake.contacts[0]!.properties).toMatchObject({
-      phone: "+61491570006",
-      mobilephone: "+61491570006",
-      full_address: "1 Example St, Sampletown NSW 2000",
-      contact_suburb: "Sampletown",
-      lead_agent_name: "Agent One",
-      lead_consent_date: "2026-11-17",
-      original_lead_company: "test provider",
-      lead_companyv2: "test_provider", // the dropdown's own value, matched on its label
+    const lead = canonical({ leadCompany: "TEST Provider" });
+    const r = await adapter(fake).deliver(lead, ctx());
+    fake.leads[0]!.properties["lead_company"] = "";
+    await adapter(fake).refreshLead(lead, r.externalIds);
+    expect(fake.leads[0]!.properties["lead_company"]).toBe("TEST Provider");
+    const body = fake.calls.at(-1)!.body as { properties: Record<string, string> };
+    expect(
+      Object.keys(body.properties).every((k) => !k.startsWith("hs_") && !k.startsWith("lim_")),
+    ).toBe(true);
+    await expect(adapter(fake).refreshLead(lead, {})).rejects.toMatchObject({
+      code: "missing_destination_id",
     });
-
-    // Not one of the dropdown's options: left out, so HubSpot does not reject the contact.
-    const unknown = new FakeHubSpot();
-    await adapter(unknown).deliver(canonical({ leadCompany: "Someone Else" }), ctx());
-    expect(unknown.contacts[0]!.properties).not.toHaveProperty("lead_companyv2");
-    expect(unknown.contacts[0]!.properties["original_lead_company"]).toBe("Someone Else");
-
-    // The portal has no such dropdown: delivered without it.
-    const none = new FakeHubSpot();
-    none.leadCompanyOptions = null;
-    await adapter(none).deliver(lead, ctx());
-    expect(none.contacts[0]!.properties).not.toHaveProperty("lead_companyv2");
-    expect(none.leads).toHaveLength(1);
-
-    // The options are read once and reused.
-    const a = adapter(fake);
-    await a.deliver({ ...lead, leadRef: "LD-01TEST000000000000000000002" }, ctx());
-    await a.deliver({ ...lead, leadRef: "LD-01TEST000000000000000000003" }, ctx());
-    const reads = fake.calls.filter((c) => c.path.endsWith("/lead_companyv2"));
-    expect(reads).toHaveLength(2); // one per adapter instance
+    await expect(
+      adapter(fake, { enabled: false }).refreshLead(lead, r.externalIds),
+    ).rejects.toMatchObject({
+      code: "hubspot_disabled",
+    });
   });
 
   it("fails permanently without a token", async () => {

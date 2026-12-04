@@ -96,4 +96,10 @@ export interface DestinationAdapter {
     consentStatus: string,
     externalIds: Record<string, string>,
   ): Promise<void>;
+  /**
+   * Optional: write the lead's general fields again on an already delivered lead. HubSpot runs a
+   * portal workflow about a minute after a Lead is created that overwrites them (with blanks when
+   * the contact lacks them), so the worker calls this a few minutes after delivery.
+   */
+  refreshLead?(lead: CanonicalLead, externalIds: Record<string, string>): Promise<void>;
 }

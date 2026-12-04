@@ -19,8 +19,8 @@ import {
 } from "@lim/core";
 import {
   CONTACT_READ_PROPERTIES,
-  LEAD_COMPANY_OPTION_PROPERTY,
   contactProperties,
+  generalLeadFields,
   leadProperties,
   type HubSpotConfig,
 } from "./mapping.js";
@@ -37,13 +37,9 @@ interface HubSpotObject {
   properties: Record<string, string | null>;
 }
 
-/** How long the Lead Company dropdown's options are reused before being read again. */
-const OPTIONS_TTL_MS = 10 * 60 * 1000;
-
 export class HubSpotAdapter implements DestinationAdapter {
   readonly type = "hubspot";
   private readonly client: HubSpotClient;
-  private companyOptions: { at: number; values: Map<string, string> } | null = null;
 
   constructor(private readonly opts: HubSpotAdapterOptions) {
     this.client = new HubSpotClient(opts);
@@ -129,6 +125,18 @@ export class HubSpotAdapter implements DestinationAdapter {
     });
   }
 
+  async refreshLead(lead: CanonicalLead, externalIds: Record<string, string>): Promise<void> {
+    this.guard();
+    const leadId = externalIds["leadId"];
+    if (!leadId)
+      throw new DestinationError("permanent", "missing_destination_id", "Lead has no HubSpot id");
+    const properties = generalLeadFields(lead);
+    if (Object.keys(properties).length === 0) return;
+    await this.request("PATCH", `/crm/v3/objects/leads/${encodeURIComponent(leadId)}`, {
+      properties,
+    });
+  }
+
   private async findOrCreateContact(lead: CanonicalLead): Promise<{ id: string; outcome: string }> {
     const filters = lead.customer.email
       ? [[{ propertyName: "email", operator: "EQ", value: lead.customer.email }]]
@@ -137,11 +145,7 @@ export class HubSpotAdapter implements DestinationAdapter {
           [{ propertyName: "mobilephone", operator: "EQ", value: lead.customer.phone }],
         ];
     const existing = await this.searchOne("contacts", filters, [...CONTACT_READ_PROPERTIES]);
-    const option = await this.leadCompanyOption(lead.leadCompany);
-    const wanted = {
-      ...contactProperties(lead),
-      ...(option ? { [LEAD_COMPANY_OPTION_PROPERTY]: option } : {}),
-    };
+    const wanted = contactProperties(lead);
 
     if (existing) {
       if (this.opts.config.updateExistingContacts === "never")
@@ -168,37 +172,6 @@ export class HubSpotAdapter implements DestinationAdapter {
       }
       throw err;
     }
-  }
-
-  /**
-   * The Lead Company dropdown's internal value for this company (matched on value or label, case
-   * ignored), or null when it has no such option or the options cannot be read. A value that is not
-   * an option would make HubSpot reject the whole contact, so it is never guessed.
-   */
-  private async leadCompanyOption(company: string | null | undefined): Promise<string | null> {
-    const key = company?.trim().toLowerCase();
-    if (!key) return null;
-    if (!this.companyOptions || Date.now() - this.companyOptions.at > OPTIONS_TTL_MS) {
-      const values = new Map<string, string>();
-      try {
-        const prop = await this.request<{ options?: { label?: string; value?: string }[] }>(
-          "GET",
-          `/crm/v3/properties/contacts/${LEAD_COMPANY_OPTION_PROPERTY}`,
-        );
-        for (const o of prop.options ?? []) {
-          if (!o.value) continue;
-          values.set(o.value.trim().toLowerCase(), o.value);
-          if (o.label) values.set(o.label.trim().toLowerCase(), o.value);
-        }
-      } catch (err) {
-        // Temporary trouble: retry the delivery rather than send a contact the workflow would
-        // copy a blank company from.
-        if (err instanceof DestinationError && err.errorClass === "retryable") throw err;
-        // No such property, or no permission to read it: leave the dropdown alone.
-      }
-      this.companyOptions = { at: Date.now(), values };
-    }
-    return this.companyOptions.values.get(key) ?? null;
   }
 
   private async searchOne(

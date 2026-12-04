@@ -64,6 +64,15 @@ export const QUEUES = {
     expireInSeconds: 120,
     deadLetter: DEAD_LETTER_QUEUE,
   },
+  /** Write a delivered lead's general fields again, after the destination's own automation ran. */
+  refreshLead: {
+    name: "refresh-lead",
+    retryLimit: 5,
+    retryDelay: 60,
+    retryBackoff: true,
+    expireInSeconds: 120,
+    deadLetter: DEAD_LETTER_QUEUE,
+  },
   /** Refresh delivered leads' outcomes from HubSpot (read-only), every 15 minutes. */
   syncOutcomes: {
     name: "sync-outcomes",

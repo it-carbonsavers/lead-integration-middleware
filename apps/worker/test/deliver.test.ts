@@ -14,6 +14,7 @@ import { createBoss, ensureQueues, type DeliverLeadJob, type PgBoss } from "@lim
 import { buildApp } from "../../api/src/app.js";
 import { requeueLead } from "../../api/src/services/lead-ops.js";
 import { deliverLead, type DeliverDeps } from "../src/handlers/deliver-lead.js";
+import { refreshLead } from "../src/handlers/refresh-lead.js";
 import { createTestDatabase, startTestBoss, type TestDatabase } from "../../../test/helpers.js";
 import { FakeHubSpot } from "../../../test/fake-hubspot.js";
 
@@ -324,6 +325,69 @@ describe("deliverLead with the HubSpot destination", () => {
     } finally {
       await setPlatformDestination(t.db, platformId, null, actor);
     }
+  });
+});
+
+describe("writing the Lead fields again after HubSpot's own workflow", () => {
+  it("schedules a refresh after a HubSpot delivery and restores fields the workflow blanked", async () => {
+    await setPlatformDestination(t.db, platformId, hubspotDestinationId, actor);
+    const fake = new FakeHubSpot();
+    const hub = {
+      config: { ...t.config, HUBSPOT_ENABLED: true, HUBSPOT_BASE_URL: "https://hubspot.fake" },
+      adapterDeps: {
+        fetch: fake.fetch,
+        env: { HUBSPOT_PRIVATE_APP_TOKEN: "fake-token" },
+        sleep: async () => {},
+      },
+    };
+    try {
+      const scheduled: string[] = [];
+      const ref = await submit(lead());
+      const id = await leadId(ref);
+      const outcome = await deliverLead(
+        deps({ ...hub, scheduleRefresh: async (leadId) => void scheduled.push(leadId) }),
+        await job(ref),
+      );
+      expect(outcome).toBe("delivered");
+      expect(scheduled).toEqual([id]);
+
+      // The portal's workflow overwrites the Lead's general fields with blanks.
+      const props = fake.leads[0]!.properties;
+      const before = { ...props };
+      for (const k of ["lead_agent_name", "lead_phone_number", "lead_consent_date"]) props[k] = "";
+
+      expect(await refreshLead(deps(hub), id)).toBe("refreshed");
+      expect(props["lead_agent_name"]).toBe("Agent Nine");
+      expect(props["lead_phone_number"]).toBe(before["lead_phone_number"]);
+      expect(props["lead_consent_date"]).toBe(before["lead_consent_date"]);
+      expect(props["lim_lead_ref"]).toBe(ref); // untouched
+      const patch = fake.calls.filter((c) => c.method === "PATCH" && c.path.includes("/leads/"));
+      expect(patch).toHaveLength(1);
+      expect(Object.keys((patch[0]!.body as { properties: object }).properties)).not.toContain(
+        "hs_pipeline_stage",
+      ); // stages are never written again
+      const ev = await t.db
+        .selectFrom("lead_events")
+        .select("type")
+        .where("lead_id", "=", id)
+        .where("type", "=", "destination_fields_refreshed")
+        .execute();
+      expect(ev).toHaveLength(1);
+    } finally {
+      await setPlatformDestination(t.db, platformId, null, actor);
+    }
+  });
+
+  it("does nothing for the mock destination or an undelivered lead", async () => {
+    const scheduled: string[] = [];
+    const ref = await submit(lead());
+    expect(await refreshLead(deps(), await leadId(ref))).toBe("not_delivered");
+    await deliverLead(
+      deps({ scheduleRefresh: async (leadId) => void scheduled.push(leadId) }),
+      await job(ref),
+    );
+    expect(scheduled).toEqual([]); // the mock has nothing to re-write
+    expect(await refreshLead(deps(), await leadId(ref))).toBe("unsupported");
   });
 });
 

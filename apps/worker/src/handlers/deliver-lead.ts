@@ -32,6 +32,8 @@ export interface DeliverDeps {
   /** Override adapter creation (tests). */
   adapterFor?: (destination: Destination) => DestinationAdapter;
   adapterDeps?: Partial<AdapterDeps>;
+  /** Queue the later re-write of the lead's general fields (adapters with refreshLead only). */
+  scheduleRefresh?: (leadId: string) => Promise<void>;
 }
 
 export interface DeliverJob {
@@ -189,6 +191,12 @@ export async function deliverLead(deps: DeliverDeps, job: DeliverJob): Promise<D
       { leadRef: lead.lead_ref, destination: destination.type, steps: result.steps },
       "lead delivered",
     );
+    if (adapter.refreshLead && deps.scheduleRefresh) {
+      // Delivered either way; a failure here only means the fields are not written again.
+      await deps.scheduleRefresh(lead.id).catch((err: unknown) =>
+        log.warn({ err, leadRef: lead.lead_ref }, "could not schedule lead refresh"),
+      );
+    }
     return "delivered";
   } catch (err) {
     const de =
@@ -246,7 +254,7 @@ export async function deliverLead(deps: DeliverDeps, job: DeliverJob): Promise<D
   }
 }
 
-async function buildCanonical(
+export async function buildCanonical(
   db: Kysely<Database>,
   lead: Lead,
   keys: { encryptionKey: string; blindIndexKey: string },
