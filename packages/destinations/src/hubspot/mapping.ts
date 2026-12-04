@@ -112,14 +112,14 @@ export function leadProperties(lead: CanonicalLead, cfg: HubSpotConfig): Record<
 /**
  * General Lead properties of the client portal (custom, group lead_information). Text and date
  * fields only: dropdowns, stages and campaign/discount fields are left to the sales team.
- * Leave out a property the portal does not have, or HubSpot rejects the whole Lead.
+ * Leave out a property the portal does not have, or one HubSpot fills itself (stateregion is
+ * read-only there), or HubSpot rejects the whole Lead.
  */
 export const GENERAL_LEAD_PROPERTIES = [
   "customer_name__of_contact_",
   "email_address",
   "lead_phone_number",
   "address",
-  "stateregion",
   "postal_code",
   "lead_company",
   "lead_agent_name",
@@ -137,7 +137,6 @@ function generalLeadProperties(
     email_address: c.email,
     lead_phone_number: c.phone,
     address: a ? [a.line1, a.line2, a.city].filter(Boolean).join(", ") : null,
-    stateregion: a?.state,
     postal_code: a?.postcode,
     lead_company: lead.leadCompany,
     lead_agent_name: lead.agent?.name,

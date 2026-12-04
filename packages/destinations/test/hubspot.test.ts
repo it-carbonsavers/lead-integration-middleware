@@ -88,13 +88,13 @@ describe("HubSpot adapter", () => {
       email_address: "alex@example.com",
       lead_phone_number: "+61491570006",
       address: "1 Example St, Sampletown",
-      stateregion: "NSW",
       postal_code: "2000",
       lead_company: "TEST Provider",
       lead_agent_name: "Agent One",
       lead_notes: "TEST note",
       lead_consent_date: "2026-11-17",
     });
+    expect(fake.leads[0]!.properties).not.toHaveProperty("stateregion");
     // Empty values are left out, never sent as blanks.
     const bare = new FakeHubSpot();
     await adapter(bare).deliver(
