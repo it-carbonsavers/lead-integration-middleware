@@ -29,6 +29,10 @@ export function createPool(cfg: DbConfig): pg.Pool {
         : { rejectUnauthorized: cfg.DATABASE_SSL === "require" },
     application_name: "lead-integration-middleware",
     statement_timeout: 15_000,
+    // No parallel query workers: they need shared memory (/dev/shm), which is small in the
+    // hosted database container, and large report queries then fail with "could not resize
+    // shared memory segment". Single-process plans are fast enough for this data.
+    options: "-c max_parallel_workers_per_gather=0",
     connectionTimeoutMillis: 10_000,
     // Keeps connections through proxies and NAT from being silently dropped.
     keepAlive: true,
