@@ -655,12 +655,12 @@ function View() {
         <p className="mt-4 text-xs text-slate-500">
           Dates use the {summary.data.range.timezone} time zone. A sale is a deal that reached an
           Assessments or Installations pipeline or has a Sale Date in HubSpot (the sale date is that
-          date when set); it is installed once the deal has an Installation Date. Its value is the
-          quote total, or the deal amount when there is no quote total. Quoted value is the same
-          figure for every proposal sent, sold or not. Retargeting leads have an applied campaign
-          other than Referral in HubSpot and are shown apart from new leads. Campaigns are the
-          Applied Campaign/Discount in HubSpot and any campaign the lead provider sent with the
-          lead.
+          date when set), unless the deal was cancelled, lost or did not qualify; it is installed
+          once the deal has an Installation Date. Its value is the quote total, or the deal amount
+          when there is no quote total. Quoted value is the same figure for every proposal sent,
+          sold or not. Retargeting leads have an applied campaign other than Referral in HubSpot and
+          are shown apart from new leads. Campaigns are the Applied Campaign/Discount in HubSpot and
+          any campaign the lead provider sent with the lead.
           {sync?.last_run_at ? ` Last read from HubSpot ${fmtDate(sync.last_run_at)}.` : ""}
         </p>
       )}
