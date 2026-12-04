@@ -40,7 +40,7 @@ interface Settings {
     configured: boolean;
     from: string | null;
     admin_url: string | null;
-    missing_password: boolean;
+    missing_key: boolean;
   };
   roles: string[];
   groups: string[];
@@ -233,7 +233,7 @@ export default function NotificationSettingsPage() {
       <ErrorBanner error={actionError ?? error} onRetry={reload} />
       <Card
         title="Email"
-        description="Notifications are emailed from the mailbox set up in the hosting settings."
+        description="Notifications are emailed through Resend, set up in the hosting settings."
         loading={refreshing}
         actions={
           e.configured && (
@@ -274,13 +274,13 @@ export default function NotificationSettingsPage() {
                 <span className="font-medium text-slate-900">Email is set up</span>
                 <span className="text-slate-500"> · sent from {e.from}</span>
               </>
-            ) : e.missing_password ? (
+            ) : e.missing_key ? (
               <>
                 <span className="font-medium text-slate-900">Email is almost set up</span>
                 <span className="text-slate-500">
                   {" "}
-                  · sender {e.from}. Add the mailbox password (SMTP_PASSWORD) in the hosting
-                  settings to start sending.
+                  · sender {e.from}. Add the Resend API key (RESEND_API_KEY) in the hosting settings
+                  to start sending.
                 </span>
               </>
             ) : (
@@ -288,7 +288,7 @@ export default function NotificationSettingsPage() {
                 <span className="font-medium text-slate-900">Email is not set up yet</span>
                 <span className="text-slate-500">
                   {" "}
-                  · notifications show in the app (the bell) only until a mailbox is connected.
+                  · notifications show in the app (the bell) only until Resend is connected.
                 </span>
               </>
             )}

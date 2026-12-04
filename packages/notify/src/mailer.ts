@@ -1,9 +1,9 @@
 /**
- * Email over SMTP (e.g. a Microsoft 365 or Google Workspace mailbox). When SMTP_HOST is not set,
- * email is off and only in-app notifications are created.
+ * Email through Resend (https://resend.com). When RESEND_API_KEY or EMAIL_FROM is not set,
+ * email is off and only in-app notifications are created. The sender's domain must be verified
+ * in Resend.
  */
 
-import nodemailer, { type Transporter } from "nodemailer";
 import type { Env } from "@lim/config";
 
 export interface EmailMessage {
@@ -17,49 +17,48 @@ export interface Mailer {
   send(message: EmailMessage): Promise<void>;
 }
 
-/** Email is ready once the server and sender are set, and the password when a login is used. */
-const emailReady = (config: Env) =>
-  Boolean(config.SMTP_HOST && config.SMTP_FROM && (!config.SMTP_USER || config.SMTP_PASSWORD));
+const RESEND_URL = "https://api.resend.com/emails";
 
 export function emailStatus(config: Env): {
   configured: boolean;
   from: string | null;
-  missing_password: boolean;
+  missing_key: boolean;
 } {
   return {
-    configured: emailReady(config),
-    from: config.SMTP_FROM ?? null,
-    missing_password: Boolean(config.SMTP_HOST && config.SMTP_USER && !config.SMTP_PASSWORD),
+    configured: Boolean(config.RESEND_API_KEY && config.EMAIL_FROM),
+    from: config.EMAIL_FROM ?? null,
+    missing_key: Boolean(config.EMAIL_FROM && !config.RESEND_API_KEY),
   };
 }
 
-let cached: { key: string; transport: Transporter } | undefined;
-
-/** The SMTP mailer, or null when email is not configured. */
-export function smtpMailer(config: Env): Mailer | null {
-  if (!emailReady(config) || !config.SMTP_HOST || !config.SMTP_FROM) return null;
-  const key = `${config.SMTP_HOST}:${config.SMTP_PORT}:${config.SMTP_USER ?? ""}`;
-  if (cached?.key !== key) {
-    cached = {
-      key,
-      transport: nodemailer.createTransport({
-        host: config.SMTP_HOST,
-        port: config.SMTP_PORT,
-        secure: config.SMTP_SECURE,
-        requireTLS: !config.SMTP_SECURE,
-        ...(config.SMTP_USER
-          ? { auth: { user: config.SMTP_USER, pass: config.SMTP_PASSWORD ?? "" } }
-          : {}),
-        connectionTimeout: 15_000,
-        socketTimeout: 30_000,
-      }),
-    };
-  }
-  const transport = cached.transport;
-  const from = config.SMTP_FROM;
+/** The Resend mailer, or null when email is not configured. */
+export function resendMailer(
+  config: Env,
+  fetchImpl: typeof fetch = fetch,
+  url: string = RESEND_URL,
+): Mailer | null {
+  const key = config.RESEND_API_KEY;
+  const from = config.EMAIL_FROM;
+  if (!key || !from) return null;
   return {
     async send(m) {
-      await transport.sendMail({ from, to: m.to, subject: m.subject, text: m.text, html: m.html });
+      const res = await fetchImpl(url, {
+        method: "POST",
+        headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+        body: JSON.stringify({ from, to: [m.to], subject: m.subject, text: m.text, html: m.html }),
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (!res.ok) {
+        // Resend explains the problem in "message" (e.g. the domain is not verified).
+        let reason = `Resend returned ${res.status}`;
+        try {
+          const body = (await res.json()) as { message?: unknown };
+          if (typeof body.message === "string") reason += `: ${body.message}`;
+        } catch {
+          // not JSON: keep the status only
+        }
+        throw new Error(reason.slice(0, 200));
+      }
     },
   };
 }

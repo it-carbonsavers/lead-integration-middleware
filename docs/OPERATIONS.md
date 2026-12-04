@@ -28,4 +28,4 @@ HubSpot delivery stays switched off until approved. Test with a HubSpot sandbox 
 
 - The bell shows notifications for API keys (expiring, expired, revoked), failed deliveries, HubSpot or sync problems, a stopped worker, recordings, quiet sources, rejection rates, locked accounts and user changes, plus optional daily and weekly summaries. **View all notifications** (from the bell) shows the full history with filters.
 - Change who receives each one, how (in-app, email) and its thresholds in Settings → Notifications. Each person can turn emails off in My account.
-- Email uses the company mailbox (SMTP) set up in the hosting settings; use Send test email to check it.
+- Email is sent through Resend (API key and sender set in the hosting settings; the sender's domain must be verified in Resend). Use Send test email to check it.

@@ -22,7 +22,7 @@ import {
   loadRules,
   renderEmail,
   ruleFor,
-  smtpMailer,
+  resendMailer,
 } from "@lim/notify";
 import { requirePermission } from "../auth.js";
 import type { AdminRouteOptions } from "./index.js";
@@ -211,7 +211,7 @@ export async function adminNotificationRoutes(app: FastifyInstance, opts: AdminR
   );
 
   r.post("/notification-settings/test-email", { preHandler: manage }, async (req) => {
-    const mailer = smtpMailer(config);
+    const mailer = resendMailer(config);
     if (!mailer) throw problems.conflict("Email is not set up yet.");
     const message = renderEmail(
       {

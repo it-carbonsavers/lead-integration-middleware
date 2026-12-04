@@ -11,6 +11,7 @@ import {
 import type { PgBoss } from "@lim/jobs";
 import {
   emailStatus,
+  resendMailer,
   localTime,
   renderEmail,
   runHealthChecks,
@@ -470,19 +471,48 @@ describe("phase 2 and 3 notifications", () => {
     expect(await events(superId, "user.created")).toHaveLength(0);
   });
 
-  it("counts email as set up only once the password is added", () => {
-    const base = {
-      SMTP_HOST: "smtp.example.test",
-      SMTP_FROM: "n@example.test",
-      SMTP_USER: "n@example.test",
-    };
+  it("counts email as set up only once the Resend key is added", () => {
+    const base = { EMAIL_FROM: "Lead Integration <n@example.test>" };
     expect(emailStatus(testConfig(t.url, base))).toMatchObject({
       configured: false,
-      missing_password: true,
+      missing_key: true,
     });
-    expect(emailStatus(testConfig(t.url, { ...base, SMTP_PASSWORD: "test-only" })).configured).toBe(
-      true,
+    expect(
+      emailStatus(testConfig(t.url, { ...base, RESEND_API_KEY: "re_test_only" })).configured,
+    ).toBe(true);
+  });
+
+  it("sends through the Resend API and reports Resend's reason when it fails", async () => {
+    const config = testConfig(t.url, {
+      EMAIL_FROM: "Lead Integration <n@example.test>",
+      RESEND_API_KEY: "re_test_only",
+    });
+    const calls: { url: string; init: RequestInit }[] = [];
+    let status = 200;
+    const fake = (async (url: string, init: RequestInit) => {
+      calls.push({ url, init });
+      return status === 200
+        ? new Response(JSON.stringify({ id: "email-1" }), { status })
+        : new Response(JSON.stringify({ message: "The domain is not verified." }), { status });
+    }) as unknown as typeof fetch;
+    const mailer = resendMailer(config, fake, "https://resend.fake/emails")!;
+    await mailer.send({ to: "a@example.test", subject: "Hi", text: "t", html: "<p>h</p>" });
+    expect(calls[0]!.url).toBe("https://resend.fake/emails");
+    expect((calls[0]!.init.headers as Record<string, string>).authorization).toBe(
+      "Bearer re_test_only",
     );
+    expect(JSON.parse(calls[0]!.init.body as string)).toEqual({
+      from: "Lead Integration <n@example.test>",
+      to: ["a@example.test"],
+      subject: "Hi",
+      text: "t",
+      html: "<p>h</p>",
+    });
+    status = 403;
+    await expect(
+      mailer.send({ to: "a@example.test", subject: "Hi", text: "t", html: "h" }),
+    ).rejects.toThrow("Resend returned 403: The domain is not verified.");
+    expect(resendMailer(testConfig(t.url, { EMAIL_FROM: "x@example.test" }))).toBeNull();
   });
 });
 

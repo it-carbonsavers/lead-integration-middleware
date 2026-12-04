@@ -8,7 +8,7 @@ import { sql, type Kysely } from "kysely";
 import type { Env } from "@lim/config";
 import type { Database } from "@lim/db";
 import { eventByKey } from "./events.js";
-import { smtpMailer, type Mailer } from "./mailer.js";
+import { resendMailer, type Mailer } from "./mailer.js";
 import { renderEmail } from "./template.js";
 
 export interface NotificationInput {
@@ -126,7 +126,7 @@ export async function notify(deps: NotifyDeps, n: NotificationInput): Promise<No
 
   let emailed = 0;
   let emailError: string | undefined;
-  const mailer = deps.mailer === undefined ? smtpMailer(config) : deps.mailer;
+  const mailer = deps.mailer === undefined ? resendMailer(config) : deps.mailer;
   if (rule.email && mailer) {
     const url = n.link && config.ADMIN_PUBLIC_URL ? `${config.ADMIN_PUBLIC_URL}${n.link}` : null;
     const message = renderEmail({ event: n.event, title: n.title, body: n.body, url }, config);
