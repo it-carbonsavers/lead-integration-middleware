@@ -114,10 +114,16 @@ async function toDestinationError(
 ): Promise<DestinationError> {
   let category = "";
   let existingId: string | null = null;
+  let invalid: string[] = [];
   try {
-    const body = (await res.json()) as { category?: unknown; message?: unknown };
+    const body = (await res.json()) as {
+      category?: unknown;
+      message?: unknown;
+      errors?: unknown;
+    };
     if (typeof body.category === "string" && /^[A-Z_]{1,64}$/.test(body.category))
       category = body.category;
+    invalid = invalidProperties(body);
     if (res.status === 409 && typeof body.message === "string") {
       existingId = /Existing ID:\s*(\d+)/.exec(body.message)?.[1] ?? null;
     }
@@ -158,9 +164,38 @@ async function toDestinationError(
   return new HubSpotHttpError(
     "permanent",
     code,
-    "HubSpot rejected the request",
+    invalid.length
+      ? `HubSpot rejected the request: ${invalid.join(", ")}`
+      : "HubSpot rejected the request",
     res.status,
     null,
     existingId,
   );
+}
+
+/**
+ * Which properties HubSpot refused and why, as "name (CODE)". Only property names and error
+ * codes are kept (both checked against strict patterns), never the messages, which can echo
+ * the submitted values.
+ */
+export function invalidProperties(body: { message?: unknown; errors?: unknown }): string[] {
+  const out = new Set<string>();
+  const add = (name: unknown, err: unknown) => {
+    if (typeof name !== "string" || !/^[a-z0-9_]{1,100}$/.test(name)) return;
+    const code = typeof err === "string" && /^[A-Z_]{1,64}$/.test(err) ? ` (${err})` : "";
+    out.add(`${name}${code}`);
+  };
+  if (Array.isArray(body.errors)) {
+    for (const e of body.errors as { code?: unknown; context?: { propertyName?: unknown } }[]) {
+      const names = e?.context?.propertyName;
+      if (Array.isArray(names)) for (const n of names) add(n, e.code);
+    }
+  }
+  if (out.size === 0 && typeof body.message === "string") {
+    for (const m of body.message.matchAll(/"error":"([A-Z_]+)","name":"([a-z0-9_]+)"/g))
+      add(m[2], m[1]);
+    for (const m of body.message.matchAll(/"name":"([a-z0-9_]+)"[^}]*?"error":"([A-Z_]+)"/g))
+      add(m[1], m[2]);
+  }
+  return [...out].slice(0, 10);
 }

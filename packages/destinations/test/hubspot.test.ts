@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { DestinationError, type CanonicalLead, type DeliveryContext } from "@lim/core";
 import { HubSpotAdapter, hubSpotConfigSchema } from "../src/index.js";
+import { invalidProperties } from "../src/hubspot/client.js";
 import { FakeHubSpot } from "../../../test/fake-hubspot.js";
 
 const canonical = (over: Partial<CanonicalLead> = {}): CanonicalLead => ({
@@ -250,5 +251,27 @@ describe("HubSpot adapter", () => {
       ctx(),
     );
     expect(fake.leads[0]!.properties["hubspot_owner_id"]).toBe("77");
+  });
+});
+
+describe("invalidProperties", () => {
+  it("keeps only property names and error codes, never the values", () => {
+    const body = {
+      message:
+        'Property values were not valid: [{"isValid":false,"message":"secret@example.com is not valid","error":"INVALID_EMAIL","name":"email_address"}]',
+      errors: [
+        {
+          message: "secret@example.com is not valid",
+          code: "INVALID_EMAIL",
+          context: { propertyName: ["email_address"] },
+        },
+      ],
+    };
+    expect(invalidProperties(body)).toEqual(["email_address (INVALID_EMAIL)"]);
+    expect(invalidProperties({ message: body.message })).toEqual(["email_address (INVALID_EMAIL)"]);
+    expect(JSON.stringify(invalidProperties(body))).not.toContain("secret");
+    expect(invalidProperties({ errors: [{ context: { propertyName: ["Bad Name!"] } }] })).toEqual(
+      [],
+    );
   });
 });
