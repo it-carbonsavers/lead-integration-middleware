@@ -7,8 +7,10 @@
  *
  * Each run first adds existing HubSpot leads for sources that have a "HubSpot Lead Company" set
  * (see hubspot-import.ts), then refreshes up to OUTCOME_SYNC_BATCH leads received within
- * OUTCOME_SYNC_WINDOW_DAYS (imported leads at any age), never-synced leads first, then the longest
- * since their last refresh.
+ * OUTCOME_SYNC_WINDOW_DAYS (imported leads at any age). Recent leads not read in the last hour go
+ * first, then never-synced leads, then the longest since their last refresh. While recent leads
+ * are still waiting, the run reports `more` and the worker starts the next run straight away, so
+ * the recent leads are all re-read within about an hour rather than one batch every 15 minutes.
  */
 
 import { sql, type Kysely } from "kysely";
@@ -39,7 +41,12 @@ export interface OutcomeSyncResult {
   errors: { destinationId: string; code: string }[];
   dealsUnreadable: string | null;
   imported: ImportResult[];
+  /** Recent leads are still waiting to be re-read: run again straight away. */
+  more: boolean;
 }
+
+/** Recent leads are re-read at least this often (minutes). */
+const REFRESH_MINUTES = 60;
 
 export async function runOutcomeSync(deps: OutcomeSyncDeps): Promise<OutcomeSyncResult> {
   const { db, config } = deps;
@@ -51,6 +58,7 @@ export async function runOutcomeSync(deps: OutcomeSyncDeps): Promise<OutcomeSync
     errors: [],
     dealsUnreadable: null,
     imported: [],
+    more: false,
   };
   if (!config.OUTCOME_SYNC_ENABLED) {
     await touchServiceStatus(db, "outcome-sync", { ...result, status: "disabled" });
@@ -59,10 +67,19 @@ export async function runOutcomeSync(deps: OutcomeSyncDeps): Promise<OutcomeSync
 
   result.imported = await importHubSpotLeads(deps);
 
-  const rows = await db
-    .selectFrom("leads as l")
-    .innerJoin("destinations as d", "d.id", "l.destination_id")
-    .leftJoin("lead_outcomes as o", "o.lead_id", "l.id")
+  const recent = sql<boolean>`l.received_at >= now() - make_interval(days => ${config.OUTCOME_SYNC_WINDOW_DAYS})`;
+  const due = sql<boolean>`(${recent} AND (o.synced_at IS NULL
+    OR o.synced_at < now() - make_interval(mins => ${REFRESH_MINUTES})))`;
+  const candidates = () =>
+    db
+      .selectFrom("leads as l")
+      .innerJoin("destinations as d", "d.id", "l.destination_id")
+      .leftJoin("lead_outcomes as o", "o.lead_id", "l.id")
+      .where("d.type", "=", "hubspot")
+      .where("l.status", "=", "delivered")
+      .where(sql<boolean>`l.destination_ids->>'leadId' IS NOT NULL`);
+
+  const rows = await candidates()
     .select([
       "l.id as leadId",
       "l.received_at as receivedAt",
@@ -70,19 +87,8 @@ export async function runOutcomeSync(deps: OutcomeSyncDeps): Promise<OutcomeSync
       sql<string>`l.destination_ids->>'leadId'`.as("hubspotLeadId"),
       sql<string | null>`l.destination_ids->>'contactId'`.as("contactId"),
     ])
-    .where("d.type", "=", "hubspot")
-    .where("l.status", "=", "delivered")
-    .where(sql<boolean>`l.destination_ids->>'leadId' IS NOT NULL`)
-    .where((eb) =>
-      eb.or([
-        eb(
-          "l.received_at",
-          ">=",
-          sql<Date>`now() - make_interval(days => ${config.OUTCOME_SYNC_WINDOW_DAYS})`,
-        ),
-        eb("l.origin", "=", "hubspot_import"),
-      ]),
-    )
+    .where((eb) => eb.or([recent, eb("l.origin", "=", "hubspot_import")]))
+    .orderBy(sql`${due} DESC`)
     .orderBy(sql`o.synced_at ASC NULLS FIRST`)
     .orderBy("l.received_at", "desc")
     .limit(config.OUTCOME_SYNC_BATCH)
@@ -143,6 +149,12 @@ export async function runOutcomeSync(deps: OutcomeSyncDeps): Promise<OutcomeSync
       result.errors.push({ destinationId, code });
       deps.log.warn({ destinationId, code }, "outcome sync failed for destination");
     }
+  }
+
+  // Keep going while recent leads are waiting (not after a failure: the next scheduled run retries).
+  if (!result.errors.length && rows.length === config.OUTCOME_SYNC_BATCH) {
+    const waiting = await candidates().select("l.id").where(due).limit(1).executeTakeFirst();
+    result.more = !!waiting;
   }
 
   if (result.checked || result.errors.length || result.imported.length)

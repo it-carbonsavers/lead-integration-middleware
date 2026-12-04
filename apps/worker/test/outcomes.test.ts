@@ -211,6 +211,37 @@ describe("runOutcomeSync", () => {
     expect(deal.installed_at?.toISOString()).toBe("2026-11-30T00:00:00.000Z");
   });
 
+  it("reads recent leads first and asks to run again while recent leads are waiting", async () => {
+    const fake = new FakeHubSpotCrm();
+    fake.leads.set("20", { hs_pipeline_stage: "new-stage-id" });
+    fake.leads.set("21", { hs_pipeline_stage: "new-stage-id" });
+    const a = await insertLead(hubspotId, { leadId: "20" });
+    const b = await insertLead(hubspotId, { leadId: "21" });
+    // Read two hours ago: due again.
+    for (const [id, hs] of [
+      [a, "20"],
+      [b, "21"],
+    ] as const)
+      await t.db
+        .insertInto("lead_outcomes")
+        .values({
+          lead_id: id,
+          hubspot_lead_id: hs,
+          synced_at: new Date(Date.now() - 2 * 3_600_000),
+        })
+        .execute();
+
+    const first = await runOutcomeSync(deps(fake, { OUTCOME_SYNC_BATCH: "1" }));
+    expect(first).toMatchObject({ checked: 1, more: true });
+    // Further runs drain everything recent that is waiting, then stop asking.
+    let more = first.more;
+    for (let i = 0; i < 20 && more; i++)
+      more = (await runOutcomeSync(deps(fake, { OUTCOME_SYNC_BATCH: "1" }))).more;
+    expect(more).toBe(false);
+    for (const id of [a, b])
+      expect((await outcome(id))!.synced_at.getTime()).toBeGreaterThan(Date.now() - 60_000);
+  });
+
   it("records a HubSpot failure without throwing, and keeps deal data when deals are unreadable", async () => {
     const fake = new FakeHubSpotCrm();
     fake.leads.set("10", { hs_pipeline_stage: "connected-stage-id" });
