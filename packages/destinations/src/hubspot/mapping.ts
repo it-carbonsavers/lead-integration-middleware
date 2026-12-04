@@ -86,8 +86,10 @@ export function contactProperties(lead: CanonicalLead): Record<string, string> {
 }
 
 export function leadProperties(lead: CanonicalLead, cfg: HubSpotConfig): Record<string, string> {
+  const c = lead.customer;
+  const a = c.address;
   return compact({
-    hs_lead_name: `${lead.customer.firstName} ${lead.customer.lastName}`,
+    hs_lead_name: `${c.firstName} ${c.lastName}`,
     hs_pipeline: cfg.leadPipelineId,
     hs_pipeline_stage: cfg.leadStageId,
     hubspot_owner_id: cfg.setOwnerFromAgent ? lead.agent?.ownerId : null,
@@ -101,5 +103,49 @@ export function leadProperties(lead: CanonicalLead, cfg: HubSpotConfig): Record<
     lim_consent_status: lead.consent.status,
     lim_verbal_consent: String(lead.consent.verbal),
     lim_transferred_at: lead.transferredAt.toISOString(),
+    // The portal's general Lead fields (as filled on leads entered by hand), so these leads look
+    // like the others in HubSpot views and reports.
+    ...generalLeadProperties(lead, a),
   });
+}
+
+/**
+ * General Lead properties of the client portal (custom, group lead_information). Text and date
+ * fields only: dropdowns, stages and campaign/discount fields are left to the sales team.
+ * Leave out a property the portal does not have, or one HubSpot fills itself (stateregion is
+ * read-only there), or HubSpot rejects the whole Lead.
+ */
+export const GENERAL_LEAD_PROPERTIES = [
+  "customer_name__of_contact_",
+  "email_address",
+  "lead_phone_number",
+  "address",
+  "postal_code",
+  "lead_company",
+  "lead_agent_name",
+  "lead_notes",
+  "lead_consent_date",
+] as const;
+
+/** Only the general Lead fields, without blanks: what refreshLead writes again. */
+export function generalLeadFields(lead: CanonicalLead): Record<string, string> {
+  return compact(generalLeadProperties(lead, lead.customer.address));
+}
+
+function generalLeadProperties(
+  lead: CanonicalLead,
+  a: CanonicalLead["customer"]["address"],
+): Record<(typeof GENERAL_LEAD_PROPERTIES)[number], string | null | undefined> {
+  const c = lead.customer;
+  return {
+    customer_name__of_contact_: `${c.firstName} ${c.lastName}`,
+    email_address: c.email,
+    lead_phone_number: c.phone,
+    address: a ? [a.line1, a.line2, a.city].filter(Boolean).join(", ") : null,
+    postal_code: a?.postcode,
+    lead_company: lead.leadCompany,
+    lead_agent_name: lead.agent?.name,
+    lead_notes: lead.notes,
+    lead_consent_date: lead.consent.date,
+  };
 }

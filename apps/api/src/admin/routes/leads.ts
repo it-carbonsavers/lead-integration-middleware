@@ -1,6 +1,8 @@
 /**
  * Admin lead endpoints.
  *   GET  /leads                list (masked), filters, search, pagination
+ *   POST /leads                New lead form: same intake as POST /v1/leads (permission leads.create;
+ *                              a lead source user can only create leads for their own source)
  *   GET  /leads/export.csv     CSV export of the current filter (masked, max 10,000 rows, audited)
  *   GET  /leads/:ref           detail (masked) + timeline + attempts + submissions (view audited)
  *   POST /leads/:ref/reveal    full personal data (permission leads.pii_reveal, audited)
@@ -15,6 +17,7 @@ import { z } from "zod";
 import { decrypt, problems } from "@lim/core";
 import { decryptLeadPii, writeAudit } from "@lim/db";
 import { requeueLead, LeadOpError } from "../../services/lead-ops.js";
+import { submitLead } from "../../services/submit-lead.js";
 import { requirePermission, actorOf, type AdminContext } from "../auth.js";
 import {
   applyLeadFilters,
@@ -64,6 +67,7 @@ export async function adminLeadRoutes(app: FastifyInstance, opts: AdminRouteOpti
         "leads.email_enc",
         "leads.status",
         "leads.consent_status",
+        "leads.origin",
         "dup.lead_ref as possible_duplicate_of",
         "leads.transferred_at",
         "leads.received_at",
@@ -127,6 +131,81 @@ export async function adminLeadRoutes(app: FastifyInstance, opts: AdminRouteOpti
         page: pg,
         pageSize,
       };
+    },
+  );
+
+  r.post(
+    "/leads",
+    {
+      preHandler: requirePermission("leads.create"),
+      schema: {
+        body: z.strictObject({
+          /** Source code. Staff choose it; a lead source user may omit it (their own is used). */
+          source: z.string().trim().min(1).max(16).optional(),
+          /** The lead, exactly as it would be sent to POST /v1/leads (validated the same way). */
+          lead: z.unknown(),
+          /** Same as the API's Idempotency-Key header (the header is accepted too). */
+          idempotency_key: z.string().max(128).optional(),
+        }),
+      },
+    },
+    async (req, reply) => {
+      const me = req.admin!;
+      const wanted = req.body.source?.toUpperCase();
+      let qb = db
+        .selectFrom("platforms as p")
+        .innerJoin("organisations as o", "o.id", "p.organisation_id")
+        .select([
+          "p.id",
+          "p.code",
+          "p.organisation_id",
+          "p.status",
+          "o.status as organisation_status",
+        ]);
+      if (isProviderUser(me)) {
+        if (wanted && wanted !== me.platformCode) {
+          throw problems.forbidden("You can only create leads for your own source");
+        }
+        qb = qb.where("p.id", "=", me.platformId!);
+      } else {
+        if (!wanted) throw problems.validation([{ path: "source", code: "required" }]);
+        qb = qb.where("p.code", "=", wanted);
+        if (me.organisationId) qb = qb.where("p.organisation_id", "=", me.organisationId);
+      }
+      const platform = await qb.executeTakeFirst();
+      if (!platform) throw problems.validation([{ path: "source", code: "unknown_source" }]);
+      if (platform.status !== "active" || platform.organisation_status !== "active") {
+        throw problems.forbidden("Platform is suspended");
+      }
+
+      const header = req.headers["idempotency-key"];
+      const result = await submitLead(opts, {
+        platform: {
+          id: platform.id,
+          code: platform.code,
+          organisationId: platform.organisation_id,
+          credentialId: null,
+        },
+        channel: "portal",
+        adminUserId: me.id,
+        requestId: req.id,
+        ip: req.ip,
+        idempotencyKey: req.body.idempotency_key ?? (typeof header === "string" ? header : null),
+        body: req.body.lead,
+      });
+      await writeAudit(db, {
+        actorType: "admin",
+        actorId: me.id,
+        actorLabel: me.email,
+        organisationId: platform.organisation_id,
+        action: "lead.created",
+        targetType: "lead",
+        targetId: result.body.lead_ref,
+        detail: { source: platform.code, channel: "portal", duplicate: result.body.duplicate },
+        requestId: req.id,
+        ip: req.ip,
+      });
+      return reply.code(result.httpStatus).send(result.body);
     },
   );
 
@@ -332,7 +411,7 @@ export async function adminLeadRoutes(app: FastifyInstance, opts: AdminRouteOpti
       const detail = {
         lead_ref: lead.lead_ref,
         external_lead_id: lead.external_lead_id,
-        /** api: sent by the provider; hubspot_import: an existing HubSpot lead read for reporting. */
+        /** api: sent over the API; portal: entered in the New lead form; hubspot_import: read from HubSpot. */
         origin: lead.origin,
         platform: { code: lead.platform_code, name: lead.platform_name },
         agent: agent ?? null,
@@ -457,6 +536,7 @@ export async function adminLeadRoutes(app: FastifyInstance, opts: AdminRouteOpti
       schema: {
         querystring: z.object({
           outcome: z.enum(["accepted", "duplicate", "rejected"]).optional(),
+          channel: z.enum(["api", "portal"]).optional(),
           platform: z.string().max(16).optional(),
           from: z
             .string()
@@ -480,6 +560,7 @@ export async function adminLeadRoutes(app: FastifyInstance, opts: AdminRouteOpti
         qb = qb.where("p.organisation_id", "=", req.admin!.organisationId);
       if (req.admin!.platformId) qb = qb.where("s.platform_id", "=", req.admin!.platformId);
       if (q.outcome) qb = qb.where("s.outcome", "=", q.outcome);
+      if (q.channel) qb = qb.where("s.channel", "=", q.channel);
       if (q.platform) qb = qb.where("p.code", "=", q.platform);
       if (q.from) qb = qb.where("s.received_at", ">=", dayStart(q.from, config.REPORT_TIMEZONE));
       if (q.to) qb = qb.where("s.received_at", "<", dayEnd(q.to, config.REPORT_TIMEZONE));
@@ -492,6 +573,7 @@ export async function adminLeadRoutes(app: FastifyInstance, opts: AdminRouteOpti
           "s.received_at",
           "p.code as platform",
           "s.outcome",
+          "s.channel",
           "s.http_status",
           "s.external_lead_id",
           "s.error_summary",

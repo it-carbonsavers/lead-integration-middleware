@@ -91,9 +91,13 @@ export function toCanonicalLead(
   ctx: {
     platformCode: string;
     agent: { externalId: string; name: string | null; ownerId: string | null } | null;
+    leadCompany?: string | null;
+    /** Time zone for the consent day (YYYY-MM-DD). Defaults to UTC. */
+    timeZone?: string;
   },
   keys: CryptoKeys,
 ): CanonicalLead {
+  const consentAt = row.consent_captured_at ?? (row.verbal_consent ? row.transferred_at : null);
   const pii = decryptLeadPii(row, keys);
   const simulate = pii.extra?.["simulate"];
   return {
@@ -115,7 +119,20 @@ export function toCanonicalLead(
       verbal: row.verbal_consent,
       status: row.consent_status,
       recordingRef: row.recording_ref,
+      date: consentAt ? dayIn(consentAt, ctx.timeZone ?? "UTC") : null,
     },
+    leadCompany: ctx.leadCompany ?? null,
+    notes: pii.notes,
     simulate: typeof simulate === "string" ? simulate : null,
   };
+}
+
+/** YYYY-MM-DD of `d` in the given IANA time zone. */
+function dayIn(d: Date, timeZone: string): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(d);
 }

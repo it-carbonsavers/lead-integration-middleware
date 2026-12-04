@@ -32,6 +32,8 @@ export interface DeliverDeps {
   /** Override adapter creation (tests). */
   adapterFor?: (destination: Destination) => DestinationAdapter;
   adapterDeps?: Partial<AdapterDeps>;
+  /** Queue the later re-write of the lead's general fields (adapters with refreshLead only). */
+  scheduleRefresh?: (leadId: string) => Promise<void>;
 }
 
 export interface DeliverJob {
@@ -142,7 +144,7 @@ export async function deliverLead(deps: DeliverDeps, job: DeliverJob): Promise<D
     const adapter = deps.adapterFor
       ? deps.adapterFor(destination)
       : createAdapter(destination, { db, config, ...deps.adapterDeps });
-    const canonical = await buildCanonical(db, lead, keys);
+    const canonical = await buildCanonical(db, lead, keys, deps.config.REPORT_TIMEZONE);
     const existing = Object.fromEntries(
       Object.entries(lead.destination_ids ?? {}).filter(([, v]) => typeof v === "string"),
     ) as Record<string, string>;
@@ -189,6 +191,12 @@ export async function deliverLead(deps: DeliverDeps, job: DeliverJob): Promise<D
       { leadRef: lead.lead_ref, destination: destination.type, steps: result.steps },
       "lead delivered",
     );
+    if (adapter.refreshLead && deps.scheduleRefresh) {
+      // Delivered either way; a failure here only means the fields are not written again.
+      await deps.scheduleRefresh(lead.id).catch((err: unknown) =>
+        log.warn({ err, leadRef: lead.lead_ref }, "could not schedule lead refresh"),
+      );
+    }
     return "delivered";
   } catch (err) {
     const de =
@@ -246,14 +254,15 @@ export async function deliverLead(deps: DeliverDeps, job: DeliverJob): Promise<D
   }
 }
 
-async function buildCanonical(
+export async function buildCanonical(
   db: Kysely<Database>,
   lead: Lead,
   keys: { encryptionKey: string; blindIndexKey: string },
+  timeZone: string,
 ) {
   const platform = await db
     .selectFrom("platforms")
-    .select("code")
+    .select(["code", "display_name", "hubspot_lead_company"])
     .where("id", "=", lead.platform_id)
     .executeTakeFirstOrThrow();
   const agent = lead.agent_id
@@ -267,6 +276,8 @@ async function buildCanonical(
     lead,
     {
       platformCode: platform.code,
+      leadCompany: platform.hubspot_lead_company?.trim() || platform.display_name,
+      timeZone,
       agent: agent
         ? {
             externalId: agent.external_agent_id,

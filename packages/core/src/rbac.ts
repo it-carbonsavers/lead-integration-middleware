@@ -5,6 +5,7 @@
 
 export const PERMISSIONS = [
   "leads.read",
+  "leads.create",
   "leads.pii_reveal",
   "leads.operate",
   "leads.export",
@@ -56,6 +57,7 @@ export const ROLES: Record<string, { description: string; permissions: readonly 
     description: "Lead provider portal: own leads, submissions and reports only",
     permissions: [
       "leads.read",
+      "leads.create",
       "leads.export",
       "reports.read",
       "recordings.read",
@@ -81,6 +83,7 @@ export type AuditAction =
   | "platform.credential_revoked"
   | "destination.created"
   | "destination.updated"
+  | "lead.created"
   | "lead.retry_requested"
   | "lead.view"
   | "lead.search"

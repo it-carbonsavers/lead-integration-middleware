@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { DestinationError, type CanonicalLead, type DeliveryContext } from "@lim/core";
 import { HubSpotAdapter, hubSpotConfigSchema } from "../src/index.js";
+import { invalidProperties } from "../src/hubspot/client.js";
 import { FakeHubSpot } from "../../../test/fake-hubspot.js";
 
 const canonical = (over: Partial<CanonicalLead> = {}): CanonicalLead => ({
@@ -65,6 +66,65 @@ describe("HubSpot adapter", () => {
     });
     expect((await a.healthCheck()).ok).toBe(false);
     expect(fake.calls).toHaveLength(0);
+  });
+
+  it("fills the portal's general Lead fields (address, lead company, contact details)", async () => {
+    const fake = new FakeHubSpot();
+    await adapter(fake).deliver(
+      canonical({
+        leadCompany: "TEST Provider",
+        notes: "TEST note",
+        consent: {
+          verbal: true,
+          status: "awaiting_recording",
+          recordingRef: null,
+          date: "2026-11-17",
+        },
+      }),
+      ctx(),
+    );
+    expect(fake.leads[0]!.properties).toMatchObject({
+      customer_name__of_contact_: "Alex Example",
+      email_address: "alex@example.com",
+      lead_phone_number: "+61491570006",
+      address: "1 Example St, Sampletown",
+      postal_code: "2000",
+      lead_company: "TEST Provider",
+      lead_agent_name: "Agent One",
+      lead_notes: "TEST note",
+      lead_consent_date: "2026-11-17",
+    });
+    expect(fake.leads[0]!.properties).not.toHaveProperty("stateregion");
+    // Empty values are left out, never sent as blanks.
+    const bare = new FakeHubSpot();
+    await adapter(bare).deliver(
+      canonical({ customer: { ...canonical().customer, email: null, address: null } }),
+      ctx(),
+    );
+    const props = bare.leads[0]!.properties;
+    for (const k of ["email_address", "address", "lead_company", "lead_notes", "lead_consent_date"])
+      expect(props[k]).toBeUndefined();
+  });
+
+  it("refreshLead writes only the general Lead fields again", async () => {
+    const fake = new FakeHubSpot();
+    const lead = canonical({ leadCompany: "TEST Provider" });
+    const r = await adapter(fake).deliver(lead, ctx());
+    fake.leads[0]!.properties["lead_company"] = "";
+    await adapter(fake).refreshLead(lead, r.externalIds);
+    expect(fake.leads[0]!.properties["lead_company"]).toBe("TEST Provider");
+    const body = fake.calls.at(-1)!.body as { properties: Record<string, string> };
+    expect(
+      Object.keys(body.properties).every((k) => !k.startsWith("hs_") && !k.startsWith("lim_")),
+    ).toBe(true);
+    await expect(adapter(fake).refreshLead(lead, {})).rejects.toMatchObject({
+      code: "missing_destination_id",
+    });
+    await expect(
+      adapter(fake, { enabled: false }).refreshLead(lead, r.externalIds),
+    ).rejects.toMatchObject({
+      code: "hubspot_disabled",
+    });
   });
 
   it("fails permanently without a token", async () => {
@@ -212,5 +272,27 @@ describe("HubSpot adapter", () => {
       ctx(),
     );
     expect(fake.leads[0]!.properties["hubspot_owner_id"]).toBe("77");
+  });
+});
+
+describe("invalidProperties", () => {
+  it("keeps only property names and error codes, never the values", () => {
+    const body = {
+      message:
+        'Property values were not valid: [{"isValid":false,"message":"secret@example.com is not valid","error":"INVALID_EMAIL","name":"email_address"}]',
+      errors: [
+        {
+          message: "secret@example.com is not valid",
+          code: "INVALID_EMAIL",
+          context: { propertyName: ["email_address"] },
+        },
+      ],
+    };
+    expect(invalidProperties(body)).toEqual(["email_address (INVALID_EMAIL)"]);
+    expect(invalidProperties({ message: body.message })).toEqual(["email_address (INVALID_EMAIL)"]);
+    expect(JSON.stringify(invalidProperties(body))).not.toContain("secret");
+    expect(invalidProperties({ errors: [{ context: { propertyName: ["Bad Name!"] } }] })).toEqual(
+      [],
+    );
   });
 });

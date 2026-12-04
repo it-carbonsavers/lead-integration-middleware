@@ -20,6 +20,7 @@ import {
 import {
   CONTACT_READ_PROPERTIES,
   contactProperties,
+  generalLeadFields,
   leadProperties,
   type HubSpotConfig,
 } from "./mapping.js";
@@ -121,6 +122,18 @@ export class HubSpotAdapter implements DestinationAdapter {
       throw new DestinationError("permanent", "missing_destination_id", "Lead has no HubSpot id");
     await this.request("PATCH", `/crm/v3/objects/leads/${encodeURIComponent(leadId)}`, {
       properties: { lim_consent_status: consentStatus },
+    });
+  }
+
+  async refreshLead(lead: CanonicalLead, externalIds: Record<string, string>): Promise<void> {
+    this.guard();
+    const leadId = externalIds["leadId"];
+    if (!leadId)
+      throw new DestinationError("permanent", "missing_destination_id", "Lead has no HubSpot id");
+    const properties = generalLeadFields(lead);
+    if (Object.keys(properties).length === 0) return;
+    await this.request("PATCH", `/crm/v3/objects/leads/${encodeURIComponent(leadId)}`, {
+      properties,
     });
   }
 

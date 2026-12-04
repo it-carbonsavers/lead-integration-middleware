@@ -3,6 +3,7 @@
  *
  * Boots pg-boss, creates the queues and their retry/dead-letter policies, and runs:
  *   deliver-lead (Destination Integration Layer), recordings-scan (uploads to our SFTP server),
+ *   refresh-lead (re-writes HubSpot Lead fields after the portal's own workflow ran),
  *   recordings-maintenance, sync-consent, retention-purge, sync-outcomes (every 15 minutes,
  *   read-only, off unless OUTCOME_SYNC_ENABLED), notifications-check (hourly) and a one-minute
  *   heartbeat.
@@ -16,6 +17,7 @@ import { createBoss, ensureQueues, type DeliverLeadJob } from "@lim/jobs";
 import { runHealthChecks, runKeyChecks } from "@lim/notify";
 import { prepareObjectStorage, recordingStore, sftpRuntime } from "@lim/recordings";
 import { deliverLead } from "./handlers/deliver-lead.js";
+import { REFRESH_DELAY_SECONDS, refreshLead } from "./handlers/refresh-lead.js";
 import { runOutcomeSync } from "./handlers/outcomes.js";
 import {
   runMaintenance,
@@ -121,6 +123,22 @@ async function main(): Promise<void> {
     await touchServiceStatus(db, "worker", workerStatus);
   });
 
+  // A few minutes after delivery, write the lead's general fields again (see refresh-lead.ts).
+  const scheduleRefresh = async (leadId: string) => {
+    await boss.send(
+      QUEUES.refreshLead.name,
+      { leadId },
+      { startAfter: REFRESH_DELAY_SECONDS, singletonKey: `refresh-${leadId}` },
+    );
+  };
+  await boss.work<{ leadId: string }>(
+    QUEUES.refreshLead.name,
+    { batchSize: 1, localConcurrency: 2 },
+    async (jobs) => {
+      for (const j of jobs) await refreshLead({ db, config, log }, j.data.leadId);
+    },
+  );
+
   // Deliveries are fetched in batches and settled per job: a failure retries only that lead.
   // While batches come back full the worker keeps fetching without waiting (backlog catch-up),
   // and new leads wake it immediately via LISTEN/NOTIFY.
@@ -140,7 +158,7 @@ async function main(): Promise<void> {
       Promise.all(
         jobs.map(async (job) => {
           try {
-            await deliverLead({ db, config, log }, job);
+            await deliverLead({ db, config, log, scheduleRefresh }, job);
             return { id: job.id, status: "completed" as const };
           } catch (err) {
             // Retryable failure: pg-boss schedules the retry (or dead-letters when exhausted).

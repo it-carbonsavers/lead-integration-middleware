@@ -112,6 +112,12 @@ export class FakeHubSpot {
       this.leads.push(l);
       return json(201, l);
     }
+    if (method === "PATCH" && p.startsWith("/crm/v3/objects/leads/")) {
+      const l = this.leads.find((x) => x.id === p.split("/").pop());
+      if (!l) return json(404, { category: "OBJECT_NOT_FOUND" });
+      Object.assign(l.properties, body.properties);
+      return json(200, l);
+    }
     if (p.includes("/deals")) throw new Error("adapter must never touch deals");
     return json(404, { category: "OBJECT_NOT_FOUND" });
   };
