@@ -23,6 +23,26 @@ export const hubSpotConfigSchema = z.object({
 });
 export type HubSpotConfig = z.infer<typeof hubSpotConfigSchema>;
 
+/** Contact dropdown the workflow copies into the Lead's "Lead Company"; set only to a real option. */
+export const LEAD_COMPANY_OPTION_PROPERTY = "lead_companyv2";
+
+/**
+ * Contact fields the client portal's "Copy Lead Info" workflow copies onto every new Lead, about a
+ * minute after it is created (it overwrites the Lead's own values, blanks included). Filling them on
+ * the contact is what makes our values stay on the Lead. Mapping found by comparing hand-entered
+ * Leads with their contacts: lead_company <- lead_companyv2, address <- full_address,
+ * lead_phone_number <- mobilephone, lead_consent_date and lead_agent_name <- same names.
+ */
+export const WORKFLOW_CONTACT_PROPERTIES = [
+  "mobilephone",
+  "full_address",
+  "contact_suburb",
+  "lead_agent_name",
+  "lead_consent_date",
+  "original_lead_company",
+  LEAD_COMPANY_OPTION_PROPERTY,
+] as const;
+
 export const CONTACT_READ_PROPERTIES = [
   "firstname",
   "lastname",
@@ -34,6 +54,7 @@ export const CONTACT_READ_PROPERTIES = [
   "state",
   "zip",
   "country",
+  ...WORKFLOW_CONTACT_PROPERTIES,
 ] as const;
 
 /** Custom Lead properties created by the setup script (group "lead_integration"). */
@@ -82,7 +103,22 @@ export function contactProperties(lead: CanonicalLead): Record<string, string> {
     state: a?.state,
     zip: a?.postcode,
     country: a?.country,
+    // Read by the portal's workflow when it fills the Lead (see WORKFLOW_CONTACT_PROPERTIES).
+    mobilephone: lead.customer.phone,
+    full_address: fullAddress(a),
+    contact_suburb: a?.city,
+    lead_agent_name: lead.agent?.name,
+    lead_consent_date: lead.consent.date,
+    original_lead_company: lead.leadCompany,
   });
+}
+
+/** One-line address as the portal shows it: "1 Example St, Unit 2, Sampletown NSW 2000". */
+export function fullAddress(a: CanonicalLead["customer"]["address"]): string | null {
+  if (!a) return null;
+  const street = [a.line1, a.line2, a.city].filter(Boolean).join(", ");
+  const tail = [a.state, a.postcode].filter(Boolean).join(" ");
+  return [street, tail].filter(Boolean).join(" ") || null;
 }
 
 export function leadProperties(lead: CanonicalLead, cfg: HubSpotConfig): Record<string, string> {
@@ -136,7 +172,7 @@ function generalLeadProperties(
     customer_name__of_contact_: `${c.firstName} ${c.lastName}`,
     email_address: c.email,
     lead_phone_number: c.phone,
-    address: a ? [a.line1, a.line2, a.city].filter(Boolean).join(", ") : null,
+    address: fullAddress(a),
     postal_code: a?.postcode,
     lead_company: lead.leadCompany,
     lead_agent_name: lead.agent?.name,
