@@ -6,11 +6,15 @@
  * only the TEST leads routed to HubSpot; production reads the leads it delivered itself.
  *
  * Each run first adds existing HubSpot leads for sources that have a "HubSpot Lead Company" set
- * (see hubspot-import.ts), then refreshes up to OUTCOME_SYNC_BATCH leads received within
- * OUTCOME_SYNC_WINDOW_DAYS (imported leads at any age). Recent leads not read in the last hour go
- * first, then never-synced leads, then the longest since their last refresh. While recent leads
- * are still waiting, the run reports `more` and the worker starts the next run straight away, so
- * the recent leads are all re-read within about an hour rather than one batch every 15 minutes.
+ * (see hubspot-import.ts), then re-reads up to OUTCOME_SYNC_BATCH leads, in this order:
+ *  1. Leads whose HubSpot Lead, contact or deal changed since the last check (HubSpot is asked
+ *     which records changed). With no earlier check, or more changes than HubSpot can list,
+ *     every recent lead (received within OUTCOME_SYNC_WINDOW_DAYS) is re-read once instead.
+ *  2. Leads never read yet (new leads, a new source's imported leads).
+ *  3. At night (1 to 6 am, report time zone): any lead not read in the last 20 hours, as a
+ *     safety net for what a change check cannot see (a deal deleted or unlinked).
+ * While any of these are waiting the run reports `more` and the worker starts the next run
+ * straight away. The check time only moves forward once every changed lead has been read.
  */
 
 import { sql, type Kysely } from "kysely";
@@ -33,25 +37,51 @@ export interface OutcomeSyncDeps {
   now?: () => Date;
 }
 
+/** Where the change checks for one HubSpot destination are up to. */
+interface Cursor {
+  /** Changes before this time have all been read. */
+  checkedAt?: string;
+  /** When the current round of reading started (it becomes checkedAt when done). */
+  roundStartedAt?: string;
+}
+
 export interface OutcomeSyncResult {
   status: "disabled" | "done";
+  /** "changes": only changed and new leads; "full": every recent lead once. */
+  mode: "changes" | "full" | null;
+  /** Leads found changed in HubSpot since the last check. */
+  changed: number;
   checked: number;
   updated: number;
   missing: number;
   errors: { destinationId: string; code: string }[];
   dealsUnreadable: string | null;
   imported: ImportResult[];
-  /** Recent leads are still waiting to be re-read: run again straight away. */
+  /** Leads are still waiting to be read: run again straight away. */
   more: boolean;
+  cursors: Record<string, Cursor>;
 }
 
-/** Recent leads are re-read at least this often (minutes). */
-const REFRESH_MINUTES = 60;
+/** Changes are searched from a little before the last check, for clock differences. */
+const OVERLAP_MS = 5 * 60_000;
+/** The night safety net re-reads leads not read for this long. */
+const NIGHT_STALE_HOURS = 20;
 
 export async function runOutcomeSync(deps: OutcomeSyncDeps): Promise<OutcomeSyncResult> {
   const { db, config } = deps;
+  const now = deps.now?.() ?? new Date();
+  const previous = await db
+    .selectFrom("service_status")
+    .select("detail")
+    .where("name", "=", "outcome-sync")
+    .executeTakeFirst();
+  const cursors = {
+    ...((previous?.detail as { cursors?: Record<string, Cursor> } | undefined)?.cursors ?? {}),
+  };
   const result: OutcomeSyncResult = {
     status: "done",
+    mode: null,
+    changed: 0,
     checked: 0,
     updated: 0,
     missing: 0,
@@ -59,6 +89,7 @@ export async function runOutcomeSync(deps: OutcomeSyncDeps): Promise<OutcomeSync
     dealsUnreadable: null,
     imported: [],
     more: false,
+    cursors,
   };
   if (!config.OUTCOME_SYNC_ENABLED) {
     await touchServiceStatus(db, "outcome-sync", { ...result, status: "disabled" });
@@ -67,82 +98,150 @@ export async function runOutcomeSync(deps: OutcomeSyncDeps): Promise<OutcomeSync
 
   result.imported = await importHubSpotLeads(deps);
 
-  const recent = sql<boolean>`l.received_at >= now() - make_interval(days => ${config.OUTCOME_SYNC_WINDOW_DAYS})`;
-  const due = sql<boolean>`(${recent} AND (o.synced_at IS NULL
-    OR o.synced_at < now() - make_interval(mins => ${REFRESH_MINUTES})))`;
-  const candidates = () =>
-    db
-      .selectFrom("leads as l")
-      .innerJoin("destinations as d", "d.id", "l.destination_id")
-      .leftJoin("lead_outcomes as o", "o.lead_id", "l.id")
-      .where("d.type", "=", "hubspot")
-      .where("l.status", "=", "delivered")
-      .where(sql<boolean>`l.destination_ids->>'leadId' IS NOT NULL`);
-
-  const rows = await candidates()
-    .select([
-      "l.id as leadId",
-      "l.received_at as receivedAt",
-      "l.destination_id as destinationId",
-      sql<string>`l.destination_ids->>'leadId'`.as("hubspotLeadId"),
-      sql<string | null>`l.destination_ids->>'contactId'`.as("contactId"),
-    ])
-    .where((eb) => eb.or([recent, eb("l.origin", "=", "hubspot_import")]))
-    .orderBy(sql`${due} DESC`)
-    .orderBy(sql`o.synced_at ASC NULLS FIRST`)
-    .orderBy("l.received_at", "desc")
-    .limit(config.OUTCOME_SYNC_BATCH)
+  const destinations = await db
+    .selectFrom("destinations")
+    .selectAll()
+    .where("type", "=", "hubspot")
     .execute();
+  const night = isNight(now, config.REPORT_TIMEZONE);
 
-  const byDestination = new Map<string, typeof rows>();
-  for (const r of rows) {
-    if (!r.destinationId) continue;
-    const list = byDestination.get(r.destinationId) ?? [];
-    list.push(r);
-    byDestination.set(r.destinationId, list);
-  }
-
-  for (const [destinationId, leads] of byDestination) {
-    const destination = await db
-      .selectFrom("destinations")
-      .selectAll()
-      .where("id", "=", destinationId)
-      .executeTakeFirstOrThrow();
+  for (const destination of destinations) {
     const reader = createOutcomeReader(destination, { config, ...deps.adapterDeps });
     if (!reader) continue;
+    const destinationId = destination.id;
+    const cursor = cursors[destinationId] ?? {};
+    const roundStartedAt = cursor.roundStartedAt ?? now.toISOString();
 
-    const lookups: OutcomeLookup[] = leads.map((l) => ({
-      hubspotLeadId: l.hubspotLeadId,
-      contactId: l.contactId,
-      receivedAt: l.receivedAt,
-    }));
-    try {
-      const read = await reader.read(lookups);
-      result.checked += leads.length;
-      if (read.dealsUnreadable) result.dealsUnreadable = read.dealsUnreadable;
-      const previous = await db
-        .selectFrom("lead_outcomes")
-        .selectAll()
-        .where(
-          "lead_id",
-          "in",
-          leads.map((l) => l.leadId),
-        )
-        .execute();
-      const prevById = new Map(previous.map((p) => [p.lead_id, p]));
-      for (const [i, outcome] of read.outcomes.entries()) {
-        const lead = leads[i]!;
-        await saveOutcome(
-          db,
-          lead.leadId,
-          outcome,
-          prevById.get(lead.leadId),
-          !read.dealsUnreadable,
-          deps.now?.() ?? new Date(),
+    const pool = () =>
+      db
+        .selectFrom("leads as l")
+        .leftJoin("lead_outcomes as o", "o.lead_id", "l.id")
+        .where("l.destination_id", "=", destinationId)
+        .where("l.status", "=", "delivered")
+        .where(sql<boolean>`l.destination_ids->>'leadId' IS NOT NULL`)
+        .where((eb) =>
+          eb.or([
+            eb(
+              "l.received_at",
+              ">=",
+              sql<Date>`now() - make_interval(days => ${config.OUTCOME_SYNC_WINDOW_DAYS})`,
+            ),
+            eb("l.origin", "=", "hubspot_import"),
+          ]),
         );
-        result.updated++;
-        if (outcome.missing) result.missing++;
+
+    try {
+      // 1. Changed leads not read since they changed, or every recent lead once.
+      const changedIds: string[] = [];
+      let full = !cursor.checkedAt;
+      if (cursor.checkedAt) {
+        const since = new Date(new Date(cursor.checkedAt).getTime() - OVERLAP_MS);
+        const changes = await reader.findChanged(since);
+        if (!changes) full = true;
+        else if (changes.leads.size || changes.contacts.size) {
+          const matches = await pool()
+            .select([
+              "l.id",
+              sql<string>`l.destination_ids->>'leadId'`.as("hubspotLeadId"),
+              sql<string | null>`l.destination_ids->>'contactId'`.as("contactId"),
+              "o.synced_at as syncedAt",
+            ])
+            .where((eb) =>
+              eb.or([
+                sql<boolean>`l.destination_ids->>'leadId' = ANY(${[...changes.leads.keys()]}::text[])`,
+                sql<boolean>`l.destination_ids->>'contactId' = ANY(${[...changes.contacts.keys()]}::text[])`,
+              ]),
+            )
+            .execute();
+          for (const m of matches) {
+            const times = [
+              changes.leads.get(m.hubspotLeadId),
+              m.contactId ? changes.contacts.get(m.contactId) : undefined,
+            ].filter((x): x is Date => !!x);
+            const changedAt = Math.max(...times.map((t) => t.getTime()));
+            if (!m.syncedAt || m.syncedAt.getTime() < changedAt) changedIds.push(m.id);
+          }
+        }
       }
+      result.mode = full ? "full" : "changes";
+      result.changed += changedIds.length;
+
+      const firstDue = full
+        ? sql<boolean>`(l.received_at >= now() - make_interval(days => ${config.OUTCOME_SYNC_WINDOW_DAYS})
+            AND (o.synced_at IS NULL OR o.synced_at < ${roundStartedAt}::timestamptz))`
+        : sql<boolean>`l.id = ANY(${changedIds}::uuid[])`;
+      const nightDue = night
+        ? sql<boolean>`o.synced_at < now() - make_interval(hours => ${NIGHT_STALE_HOURS})`
+        : sql<boolean>`false`;
+      const anyDue = sql<boolean>`(${firstDue} OR o.synced_at IS NULL OR ${nightDue})`;
+
+      const leads = await pool()
+        .select([
+          "l.id as leadId",
+          "l.received_at as receivedAt",
+          sql<string>`l.destination_ids->>'leadId'`.as("hubspotLeadId"),
+          sql<string | null>`l.destination_ids->>'contactId'`.as("contactId"),
+        ])
+        .where(anyDue)
+        .orderBy(sql`${firstDue} DESC`)
+        .orderBy(sql`o.synced_at ASC NULLS FIRST`)
+        .orderBy("l.received_at", "desc")
+        .limit(config.OUTCOME_SYNC_BATCH)
+        .execute();
+
+      if (leads.length) {
+        const lookups: OutcomeLookup[] = leads.map((l) => ({
+          hubspotLeadId: l.hubspotLeadId,
+          contactId: l.contactId,
+          receivedAt: l.receivedAt,
+        }));
+        const read = await reader.read(lookups);
+        result.checked += leads.length;
+        if (read.dealsUnreadable) result.dealsUnreadable = read.dealsUnreadable;
+        const before = await db
+          .selectFrom("lead_outcomes")
+          .selectAll()
+          .where(
+            "lead_id",
+            "in",
+            leads.map((l) => l.leadId),
+          )
+          .execute();
+        const prevById = new Map(before.map((p) => [p.lead_id, p]));
+        for (const [i, outcome] of read.outcomes.entries()) {
+          const lead = leads[i]!;
+          await saveOutcome(
+            db,
+            lead.leadId,
+            outcome,
+            prevById.get(lead.leadId),
+            !read.dealsUnreadable,
+            deps.now?.() ?? new Date(),
+          );
+          result.updated++;
+          if (outcome.missing) result.missing++;
+        }
+      }
+
+      // Still waiting? Then run again now; the round ends once every changed lead is read.
+      // Read in this round already (a later change is found again by the next check).
+      const firstLeft = await pool()
+        .select("l.id")
+        .where(firstDue)
+        .where(sql<boolean>`(o.synced_at IS NULL OR o.synced_at < ${roundStartedAt}::timestamptz)`)
+        .limit(1)
+        .executeTakeFirst();
+      const anyLeft =
+        firstLeft ??
+        (await pool()
+          .select("l.id")
+          .where(sql<boolean>`(o.synced_at IS NULL OR ${nightDue})`)
+          .limit(1)
+          .executeTakeFirst());
+      if (anyLeft) result.more = true;
+      cursors[destinationId] = firstLeft
+        ? { ...cursor, roundStartedAt }
+        : { checkedAt: roundStartedAt };
     } catch (err) {
       const code =
         err instanceof Error && "code" in err ? String((err as { code: unknown }).code) : "error";
@@ -150,17 +249,21 @@ export async function runOutcomeSync(deps: OutcomeSyncDeps): Promise<OutcomeSync
       deps.log.warn({ destinationId, code }, "outcome sync failed for destination");
     }
   }
-
-  // Keep going while recent leads are waiting (not after a failure: the next scheduled run retries).
-  if (!result.errors.length && rows.length === config.OUTCOME_SYNC_BATCH) {
-    const waiting = await candidates().select("l.id").where(due).limit(1).executeTakeFirst();
-    result.more = !!waiting;
-  }
+  // After a failure the next scheduled run tries again, rather than straight away.
+  if (result.errors.length) result.more = false;
 
   if (result.checked || result.errors.length || result.imported.length)
-    deps.log.info(result, "outcome sync");
+    deps.log.info({ ...result, cursors: undefined }, "outcome sync");
   await touchServiceStatus(db, "outcome-sync", { ...result });
   return result;
+}
+
+/** 1 am to 6 am in the report time zone. */
+function isNight(at: Date, timeZone: string): boolean {
+  const hour = Number(
+    new Intl.DateTimeFormat("en-GB", { timeZone, hour: "2-digit", hourCycle: "h23" }).format(at),
+  );
+  return hour >= 1 && hour < 6;
 }
 
 async function saveOutcome(

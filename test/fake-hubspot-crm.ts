@@ -1,6 +1,7 @@
 /**
  * In-memory stand-in for the HubSpot read endpoints used by the outcome reader: pipelines,
- * batch reads of leads and deals, and v4 association batch reads. No network is involved.
+ * batch reads and searches of leads, contacts and deals, and v4 association batch reads. No
+ * network is involved.
  */
 
 type Props = Record<string, string>;
@@ -64,14 +65,20 @@ export class FakeHubSpotCrm {
       return json(200, { results: this.dealPipelines });
 
     const ids = ((body?.inputs ?? []) as { id: string }[]).map((i) => i.id);
-    if (method === "POST" && p === "/crm/v3/objects/leads/search") {
+    const searchOf = /^\/crm\/v3\/objects\/(leads|contacts|deals)\/search$/.exec(p)?.[1];
+    if (searchOf === "deals" && this.dealsStatus !== 200)
+      return json(this.dealsStatus, { category: "MISSING_SCOPES" });
+    if (method === "POST" && searchOf) {
+      const store =
+        searchOf === "leads" ? this.leads : searchOf === "deals" ? this.deals : this.contacts;
+      const sortBy = (body.sorts?.[0]?.propertyName as string | undefined) ?? "hs_createdate";
       const filters = body.filterGroups[0].filters as {
         propertyName: string;
         operator: "EQ" | "GTE";
         value: string;
       }[];
       const ms = (v: string | undefined) => (v ? new Date(v).getTime() : NaN);
-      const hits = [...this.leads.entries()]
+      const hits = [...store.entries()]
         .filter(([, l]) =>
           filters.every((f) =>
             f.operator === "GTE"
@@ -79,7 +86,7 @@ export class FakeHubSpotCrm {
               : l[f.propertyName] === f.value,
           ),
         )
-        .sort(([, a], [, b]) => ms(a.hs_createdate) - ms(b.hs_createdate));
+        .sort(([, a], [, b]) => ms(a[sortBy]) - ms(b[sortBy]));
       const after = Number(body.after ?? 0);
       const limit = Number(body.limit ?? 10);
       if (after + limit > this.searchLimit) return json(400, { category: "VALIDATION_ERROR" });
@@ -88,7 +95,7 @@ export class FakeHubSpotCrm {
       return json(200, {
         total: hits.length,
         results: read(
-          new Map(page),
+          store,
           page.map(([id]) => id),
           body.properties,
         ),
@@ -111,6 +118,10 @@ export class FakeHubSpotCrm {
       return json(200, { results: assoc(this.leadDeals, ids) });
     if (method === "POST" && p === "/crm/v4/associations/contacts/deals/batch/read")
       return json(200, { results: assoc(this.contactDeals, ids) });
+    if (method === "POST" && p === "/crm/v4/associations/deals/leads/batch/read")
+      return json(200, { results: assoc(reverse(this.leadDeals), ids) });
+    if (method === "POST" && p === "/crm/v4/associations/deals/contacts/batch/read")
+      return json(200, { results: assoc(reverse(this.contactDeals), ids) });
 
     return json(404, { category: "OBJECT_NOT_FOUND" });
   };
@@ -135,6 +146,14 @@ function assoc(store: Map<string, string[]>, ids: string[]) {
       from: { id },
       to: store.get(id)!.map((d) => ({ toObjectId: Number(d), associationTypes: [] })),
     }));
+}
+
+/** Deal id -> the lead (or contact) ids it is associated with. */
+function reverse(store: Map<string, string[]>): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  for (const [from, deals] of store)
+    for (const d of deals) out.set(d, [...(out.get(d) ?? []), from]);
+  return out;
 }
 
 function json(status: number, body: unknown): Response {
