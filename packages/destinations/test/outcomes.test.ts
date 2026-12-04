@@ -162,6 +162,45 @@ describe("HubSpot outcome reader", () => {
     expect(b!.deal).toMatchObject({ sold: false, lost: true, lostReason: "Changed mind" });
   });
 
+  it("finds leads and contacts changed since a time, including through their deals", async () => {
+    const fake = setup();
+    const old = "2026-11-01T00:00:00Z";
+    const at = "2026-11-20T10:00:00Z";
+    fake.leads.set("10", { hs_lastmodifieddate: at });
+    fake.leads.set("11", { hs_lastmodifieddate: old });
+    fake.contacts.set("c1", { lastmodifieddate: at });
+    fake.contacts.set("c2", { lastmodifieddate: old });
+    fake.deals.set("800", { hs_lastmodifieddate: "2026-11-21T00:00:00Z" });
+    fake.leadDeals.set("12", ["800"]);
+    fake.contactDeals.set("903", ["800"]);
+
+    const changed = await reader(fake).findChanged(new Date("2026-11-15T00:00:00Z"));
+    expect([...changed!.leads.keys()].sort()).toEqual(["10", "12"]);
+    expect(changed!.leads.get("12")?.toISOString()).toBe("2026-11-21T00:00:00.000Z");
+    expect([...changed!.contacts.keys()].sort()).toEqual(["903", "c1"]);
+    for (const c of fake.calls)
+      expect(c.method === "GET" || /\/(batch\/read|search)$/.test(c.path)).toBe(true);
+
+    // More changes than one search can list: null, so the caller reads everything.
+    fake.leads.set("13", { hs_lastmodifieddate: at });
+    const capped = new HubSpotOutcomeReader({
+      enabled: true,
+      baseUrl: "https://hubspot.fake",
+      token: "test-token",
+      soldPipelinePattern: /assessment|installation/i,
+      fetch: fake.fetch,
+      sleep: async () => {},
+      searchPage: 1,
+      searchLimit: 1,
+    });
+    expect(await capped.findChanged(new Date("2026-11-15T00:00:00Z"))).toBeNull();
+
+    // Without access to deals, leads and contacts are still found.
+    fake.dealsStatus = 403;
+    const noDeals = await reader(fake).findChanged(new Date("2026-11-15T00:00:00Z"));
+    expect([...noDeals!.leads.keys()].sort()).toEqual(["10", "13"]);
+  });
+
   it("reads products from the lead (else its contact) and campaigns from the lead only", async () => {
     const fake = setup();
     // Lead 10 has its own values: they win over the contact's.

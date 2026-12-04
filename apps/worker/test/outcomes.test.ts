@@ -179,20 +179,24 @@ describe("runOutcomeSync", () => {
     expect(await outcome(failed)).toBeUndefined();
     expect(await outcome(tooOld)).toBeUndefined();
 
-    // A later run keeps the first sale date and refreshes the rest.
+    // A later run re-reads the lead once it changed in HubSpot: it keeps the first sale date and
+    // refreshes the rest.
     const firstSold = o!.sold_at;
     fake.leads.set("10", {
       hs_pipeline_stage: "qualified-stage-id",
       hs_calls_attempted_count: "4",
+      hs_lastmodifieddate: new Date().toISOString(),
     });
     await runOutcomeSync(deps(fake));
     const again = await outcome(delivered);
     expect(again!.calls_attempted).toBe(4);
     expect(again!.sold_at?.getTime()).toBe(firstSold!.getTime());
 
-    // Once HubSpot has the sale, approval and installation dates, they are stored.
+    // Once HubSpot has the sale, approval and installation dates, they are stored (a changed deal
+    // re-reads its lead).
     fake.deals.set("500", {
       ...fake.deals.get("500")!,
+      hs_lastmodifieddate: new Date(Date.now() + 1000).toISOString(),
       sale_date: "2026-11-08",
       approval_date: "2026-11-15",
       installation_date: "2026-11-30",
@@ -211,7 +215,8 @@ describe("runOutcomeSync", () => {
     expect(deal.installed_at?.toISOString()).toBe("2026-11-30T00:00:00.000Z");
   });
 
-  it("reads recent leads first and asks to run again while recent leads are waiting", async () => {
+  it("with no earlier check, re-reads every recent lead once, asking to run again until done", async () => {
+    await t.db.deleteFrom("service_status").where("name", "=", "outcome-sync").execute();
     const fake = new FakeHubSpotCrm();
     fake.leads.set("20", { hs_pipeline_stage: "new-stage-id" });
     fake.leads.set("21", { hs_pipeline_stage: "new-stage-id" });
@@ -240,12 +245,91 @@ describe("runOutcomeSync", () => {
     expect(more).toBe(false);
     for (const id of [a, b])
       expect((await outcome(id))!.synced_at.getTime()).toBeGreaterThan(Date.now() - 60_000);
+    // The next run only looks for changes: nothing changed, so nothing is read.
+    const quiet = await runOutcomeSync(deps(fake));
+    expect(quiet).toMatchObject({ mode: "changes", changed: 0, checked: 0, more: false });
+  });
+
+  it("re-reads only the leads whose HubSpot lead, contact or deal changed", async () => {
+    const fake = new FakeHubSpotCrm();
+    for (const id of ["30", "31", "32", "33"])
+      fake.leads.set(id, { hs_pipeline_stage: "new-stage-id" });
+    fake.leadDeals.set("32", ["530"]);
+    fake.deals.set("530", {
+      pipeline: "p-sales",
+      dealstage: "s-new",
+      createdate: new Date().toISOString(),
+    });
+    const ids = {
+      lead: await insertLead(hubspotId, { leadId: "30", contactId: "c30" }),
+      contact: await insertLead(hubspotId, { leadId: "31", contactId: "c31" }),
+      deal: await insertLead(hubspotId, { leadId: "32", contactId: "c32" }),
+      none: await insertLead(hubspotId, { leadId: "33", contactId: "c33" }),
+    };
+    // Read once (new leads are always read).
+    let more = true;
+    for (let i = 0; i < 20 && more; i++) more = (await runOutcomeSync(deps(fake))).more;
+    const before = Object.fromEntries(
+      await Promise.all(
+        Object.entries(ids).map(async ([k, id]) => [k, (await outcome(id))!.synced_at.getTime()]),
+      ),
+    ) as Record<keyof typeof ids, number>;
+
+    const later = new Date(Date.now() + 2000).toISOString();
+    fake.leads.set("30", { hs_pipeline_stage: "connected-stage-id", hs_lastmodifieddate: later });
+    fake.contacts.set("c31", { lastmodifieddate: later });
+    fake.deals.set("530", {
+      ...fake.deals.get("530")!,
+      dealstage: "s-proposal",
+      hs_lastmodifieddate: later,
+    });
+    await new Promise((r) => setTimeout(r, 2100));
+
+    const r = await runOutcomeSync(deps(fake));
+    expect(r).toMatchObject({ mode: "changes", changed: 3, errors: [], more: false });
+    expect((await outcome(ids.lead))!.lead_stage).toBe("Connected/Voicemail");
+    expect((await outcome(ids.contact))!.synced_at.getTime()).toBeGreaterThan(before.contact);
+    expect((await outcome(ids.deal))!.deal_stage).toBe("Proposal Sent");
+    expect((await outcome(ids.none))!.synced_at.getTime()).toBe(before.none);
+
+    // Reading them moved the check forward: the same changes are not read again.
+    const again = await runOutcomeSync(deps(fake));
+    expect(again).toMatchObject({ checked: 0, more: false });
+  });
+
+  it("at night re-reads leads not read for 20 hours, even unchanged", async () => {
+    const fake = new FakeHubSpotCrm();
+    fake.leads.set("50", { hs_pipeline_stage: "new-stage-id" });
+    const id = await insertLead(hubspotId, { leadId: "50" });
+    let more = true;
+    for (let i = 0; i < 20 && more; i++) more = (await runOutcomeSync(deps(fake))).more;
+    await t.db
+      .updateTable("lead_outcomes")
+      .set({ synced_at: new Date(Date.now() - 21 * 3_600_000) })
+      .where("lead_id", "=", id)
+      .execute();
+    const tz = { REPORT_TIMEZONE: "Australia/Melbourne" };
+    const at = (hourUtc: number) => () => new Date(Date.UTC(2026, 11, 4, hourUtc));
+
+    // 1 pm in Melbourne (02:00 UTC): not read.
+    await runOutcomeSync({ ...deps(fake, tz), now: at(2) });
+    expect((await outcome(id))!.synced_at.getTime()).toBeLessThan(Date.now() - 20 * 3_600_000);
+    // 3 am in Melbourne (16:00 UTC): read.
+    await runOutcomeSync({ ...deps(fake, tz), now: at(16) });
+    expect((await outcome(id))!.synced_at.getTime()).toBe(at(16)().getTime());
+    // The faked clock left a check time in the future: start the next test from scratch.
+    await t.db.deleteFrom("service_status").where("name", "=", "outcome-sync").execute();
   });
 
   it("records a HubSpot failure without throwing, and keeps deal data when deals are unreadable", async () => {
     const fake = new FakeHubSpotCrm();
     fake.leads.set("10", { hs_pipeline_stage: "connected-stage-id" });
     fake.dealsStatus = 403;
+    // The lead changed in HubSpot, so it is read again.
+    fake.leads.set("10", {
+      hs_pipeline_stage: "connected-stage-id",
+      hs_lastmodifieddate: new Date(Date.now() + 1000).toISOString(),
+    });
     await sql`UPDATE lead_outcomes SET synced_at = now() - interval '1 day'`.execute(t.db);
 
     const r = await runOutcomeSync(deps(fake));

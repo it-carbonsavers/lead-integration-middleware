@@ -97,6 +97,15 @@ export interface ContactDetails {
   country: string | null;
 }
 
+/**
+ * HubSpot records changed since a time, as the HubSpot Lead ids and contact ids they belong to,
+ * each with the latest change time. A changed deal counts for its leads and contacts.
+ */
+export interface ChangedRecords {
+  leads: Map<string, Date>;
+  contacts: Map<string, Date>;
+}
+
 export interface OutcomeReadResult {
   outcomes: LeadOutcomeRead[];
   /** Deals could not be read (for example the key lacks the deals read scope). */
@@ -311,6 +320,72 @@ export class HubSpotOutcomeReader {
     return found;
   }
 
+  /**
+   * Leads, contacts and deals modified at or after `since` (read-only searches). Null when more
+   * changed than one search can list (HubSpot's 10,000 limit): the caller then reads everything.
+   * Deals are skipped when the key cannot read them.
+   */
+  async findChanged(since: Date): Promise<ChangedRecords | null> {
+    this.client.guard();
+    const leads = await this.searchModified("leads", "hs_lastmodifieddate", since);
+    const contacts = await this.searchModified("contacts", "lastmodifieddate", since);
+    if (!leads || !contacts) return null;
+    try {
+      const deals = await this.searchModified("deals", "hs_lastmodifieddate", since);
+      if (!deals) return null;
+      const ids = [...deals.keys()];
+      const merge = (into: Map<string, Date>, links: Map<string, string[]>) => {
+        for (const [dealId, targets] of links) {
+          const at = deals.get(dealId)!;
+          for (const t of targets) {
+            const prev = into.get(t);
+            if (!prev || prev < at) into.set(t, at);
+          }
+        }
+      };
+      merge(leads, await this.associationsTo("deals", "leads", ids));
+      merge(contacts, await this.associationsTo("deals", "contacts", ids));
+    } catch (err) {
+      if (!(err instanceof DestinationError && err.errorClass === "permanent")) throw err;
+    }
+    return { leads, contacts };
+  }
+
+  /** Ids of records modified at or after `since`, with their change time; null past the limit. */
+  private async searchModified(
+    objectType: "leads" | "contacts" | "deals",
+    property: string,
+    since: Date,
+  ): Promise<Map<string, Date> | null> {
+    const out = new Map<string, Date>();
+    const pageSize = this.opts.searchPage ?? SEARCH_PAGE;
+    const limit = this.opts.searchLimit ?? SEARCH_LIMIT;
+    let after: string | undefined;
+    let read = 0;
+    do {
+      if (read + pageSize > limit) return null;
+      const page = await this.client.request<{
+        results?: HsObject[];
+        paging?: { next?: { after?: string } };
+      }>("POST", `/crm/v3/objects/${objectType}/search`, {
+        filterGroups: [
+          {
+            filters: [{ propertyName: property, operator: "GTE", value: String(since.getTime()) }],
+          },
+        ],
+        properties: [property],
+        sorts: [{ propertyName: property, direction: "ASCENDING" }],
+        limit: pageSize,
+        ...(after ? { after } : {}),
+      });
+      const results = page.results ?? [];
+      read += results.length;
+      for (const o of results) out.set(o.id, date(o.properties[property]) ?? since);
+      after = page.paging?.next?.after;
+    } while (after);
+    return out;
+  }
+
   /** Contact details for these contact ids (read-only batch read). Missing contacts are left out. */
   async readContacts(contactIds: string[]): Promise<Map<string, ContactDetails>> {
     this.client.guard();
@@ -428,8 +503,8 @@ export class HubSpotOutcomeReader {
   }
 
   private async associationsTo(
-    from: "leads" | "contacts",
-    to: "deals" | "contacts",
+    from: "leads" | "contacts" | "deals",
+    to: "deals" | "contacts" | "leads",
     ids: string[],
   ): Promise<Map<string, string[]>> {
     const out = new Map<string, string[]>();
