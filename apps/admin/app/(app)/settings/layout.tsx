@@ -2,7 +2,16 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Activity, Plug2, ScrollText, Send, Server, Users, type LucideIcon } from "lucide-react";
+import {
+  Activity,
+  Bell,
+  Plug2,
+  ScrollText,
+  Send,
+  Server,
+  Users,
+  type LucideIcon,
+} from "lucide-react";
 import { can, useMe } from "@/lib/me";
 import { cx, PageHeader } from "@/components/ui";
 
@@ -11,6 +20,7 @@ const SECTIONS: { href: string; label: string; icon: LucideIcon; perm: string }[
   { href: "/settings/destinations", label: "Destination", icon: Send, perm: "destinations.manage" },
   { href: "/settings/api", label: "API & integration", icon: Plug2, perm: "platforms.manage" },
   { href: "/settings/sftp", label: "SFTP", icon: Server, perm: "platforms.manage" },
+  { href: "/settings/notifications", label: "Notifications", icon: Bell, perm: "platforms.manage" },
   { href: "/settings/users", label: "Users & access", icon: Users, perm: "users.manage" },
   { href: "/settings/audit", label: "Audit log", icon: ScrollText, perm: "audit.read" },
 ];

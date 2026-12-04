@@ -7,6 +7,7 @@
  *   sync-consent          update consent status at the destination
  *   retention-purge       delete expired recordings
  *   sync-outcomes         read delivered leads' outcomes back from HubSpot
+ *   notifications-check   raise notifications (API keys expiring, sources without a key)
  */
 
 export interface QueueDefinition {
@@ -70,6 +71,14 @@ export const QUEUES = {
     retryDelay: 120,
     retryBackoff: false,
     expireInSeconds: 900,
+  },
+  /** Hourly checks that raise notifications (e.g. API keys about to expire). */
+  notificationsCheck: {
+    name: "notifications-check",
+    retryLimit: 1,
+    retryDelay: 120,
+    retryBackoff: false,
+    expireInSeconds: 600,
   },
   retentionPurge: {
     name: "retention-purge",

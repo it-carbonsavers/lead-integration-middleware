@@ -224,6 +224,22 @@ export const envSchema = z
       .enum(["true", "false"])
       .default("true")
       .transform((v) => v === "true"),
+    // --- Email notifications (Resend) --------------------------------------------
+    /**
+     * Resend API key used to email notifications. Leave unset to send in-app notifications
+     * only. It is a secret: set it in the hosting settings only.
+     */
+    RESEND_API_KEY: z.string().optional(),
+    /**
+     * Sender shown on emails, e.g. "Lead Integration <notifications@example.com.au>". Its domain
+     * must be verified in Resend.
+     */
+    EMAIL_FROM: z.string().optional(),
+    /** Address of the admin dashboard, used for links in emails, e.g. https://admin.example.com. */
+    ADMIN_PUBLIC_URL: z
+      .string()
+      .regex(/^https?:\/\/[^/]+$/, "scheme and host only, e.g. https://admin.example.com")
+      .optional(),
     /** HubSpot API base URL (override only for tests). */
     HUBSPOT_BASE_URL: z
       .string()
@@ -259,6 +275,7 @@ export const envSchema = z
       "an SFTPGo server is configured",
     );
     need(env.RECORDING_STORE === "s3", ["RECORDINGS_BUCKET", ...s3], "RECORDING_STORE=s3");
+    need(Boolean(env.RESEND_API_KEY), ["EMAIL_FROM"], "RESEND_API_KEY is set");
     if (
       env.UPLOADS_BUCKET &&
       env.UPLOADS_BUCKET === env.RECORDINGS_BUCKET &&

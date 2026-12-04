@@ -57,6 +57,8 @@ const ACTION_LABEL: Record<string, string> = {
   "platform.created": "Added a lead source",
   "platform.updated": "Changed a lead source",
   "platform.deleted": "Deleted a lead source",
+  "notification.rule_updated": "Changed a notification setting",
+  "notification.test_email": "Sent a test email",
   "platform.suspended": "Suspended a lead source",
   "platform.activated": "Activated a lead source",
   "platform.credential_issued": "Issued an API key",

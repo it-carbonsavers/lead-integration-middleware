@@ -37,6 +37,8 @@ export interface AdminUsersTable {
   password_changed_at: Date | null;
   /** Set for lead-provider portal users: they only see this platform's data. */
   platform_id: string | null;
+  /** Personal switch: email this user their notifications (in-app ones always show). */
+  notify_email: Generated<boolean>;
   created_at: CreatedAt;
   updated_at: Timestamp;
 }
@@ -324,6 +326,10 @@ export interface LeadDealsTable {
   lost: Generated<boolean>;
   sold: Generated<boolean>;
   sold_at: Date | null;
+  /** HubSpot deal approval_date. */
+  approved_at: Date | null;
+  /** HubSpot deal installation_date: set once the job is installed. */
+  installed_at: Date | null;
   sale_value: ColumnType<string | null, number | string | null, number | string | null>;
   quote_value: ColumnType<string | null, number | string | null, number | string | null>;
   synced_at: Timestamp;
@@ -350,6 +356,10 @@ export interface LeadOutcomesTable {
   lost_reason: string | null;
   sold: Generated<boolean>;
   sold_at: Date | null;
+  /** HubSpot deal approval_date. */
+  approved_at: Date | null;
+  /** HubSpot deal installation_date: set once the job is installed. */
+  installed_at: Date | null;
   /** numeric: returned as a string by node-postgres. */
   sale_value: ColumnType<string | null, number | string | null, number | string | null>;
   sale_value_field: "total_amount" | "amount" | null;
@@ -371,6 +381,38 @@ export interface ServiceStatusTable {
   name: string;
   last_seen_at: Timestamp;
   detail: Json;
+}
+
+export interface NotificationRulesTable {
+  event: string;
+  enabled: boolean;
+  in_app: boolean;
+  email: boolean;
+  roles: string[];
+  /** Thresholds, e.g. { "hours": 24 }; missing keys use the event's defaults. */
+  settings: Json;
+  updated_by: string | null;
+  updated_at: Timestamp;
+}
+
+export interface NotificationsTable {
+  id: Generated<string>;
+  user_id: string;
+  event: string;
+  title: string;
+  body: string;
+  link: string | null;
+  created_at: CreatedAt;
+  read_at: Date | null;
+}
+
+export interface NotificationLogTable {
+  dedupe_key: string;
+  event: string;
+  recipients: Generated<number>;
+  emailed: Generated<number>;
+  email_error: string | null;
+  created_at: CreatedAt;
 }
 
 export interface Database {
@@ -397,6 +439,9 @@ export interface Database {
   service_status: ServiceStatusTable;
   lead_outcomes: LeadOutcomesTable;
   lead_deals: LeadDealsTable;
+  notification_rules: NotificationRulesTable;
+  notifications: NotificationsTable;
+  notification_log: NotificationLogTable;
 }
 
 export type Organisation = Selectable<OrganisationsTable>;

@@ -4,7 +4,8 @@
  * Boots pg-boss, creates the queues and their retry/dead-letter policies, and runs:
  *   deliver-lead (Destination Integration Layer), recordings-scan (uploads to our SFTP server),
  *   recordings-maintenance, sync-consent, retention-purge, sync-outcomes (every 15 minutes,
- *   read-only, off unless OUTCOME_SYNC_ENABLED) and a one-minute heartbeat.
+ *   read-only, off unless OUTCOME_SYNC_ENABLED), notifications-check (hourly) and a one-minute
+ *   heartbeat.
  */
 
 import pino from "pino";
@@ -12,6 +13,7 @@ import { ConfigError, loadConfig, loggerOptions } from "@lim/config";
 import { QUEUES } from "@lim/core";
 import { createDb, touchServiceStatus } from "@lim/db";
 import { createBoss, ensureQueues, type DeliverLeadJob } from "@lim/jobs";
+import { runHealthChecks, runKeyChecks } from "@lim/notify";
 import { prepareObjectStorage, recordingStore, sftpRuntime } from "@lim/recordings";
 import { deliverLead } from "./handlers/deliver-lead.js";
 import { runOutcomeSync } from "./handlers/outcomes.js";
@@ -94,6 +96,19 @@ async function main(): Promise<void> {
   await boss.work(QUEUES.syncOutcomes.name, { batchSize: 1, localConcurrency: 1 }, async () => {
     await runOutcomeSync({ db, config, log });
   });
+
+  // --- Notifications (keys, deliveries, sync, recordings, sources, summaries) ---------
+  await boss.schedule(QUEUES.notificationsCheck.name, "5 * * * *", null, { tz: "UTC" });
+  await boss.work(
+    QUEUES.notificationsCheck.name,
+    { batchSize: 1, localConcurrency: 1 },
+    async () => {
+      const keys = await runKeyChecks({ db, config });
+      const health = await runHealthChecks({ db, config });
+      if (health.errors.length) log.warn({ errors: health.errors }, "notification checks failed");
+      log.info({ keys, raised: health.raised }, "notification checks done");
+    },
+  );
 
   await boss.work(QUEUES.heartbeat.name, async (jobs) => {
     log.info({ jobs: jobs.length }, "worker heartbeat");

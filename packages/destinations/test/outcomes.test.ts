@@ -89,6 +89,41 @@ describe("HubSpot outcome reader", () => {
     }
   });
 
+  it("uses sale_date, approval_date and installation_date from the deal", async () => {
+    const fake = setup();
+    // In a sold pipeline: sale_date wins over the pipeline entry date.
+    fake.deals.set("600", {
+      pipeline: "p-assess",
+      dealstage: "a-1",
+      createdate: "2026-11-02T00:00:00Z",
+      "hs_v2_date_entered_a-1": "2026-11-20T00:00:00Z",
+      sale_date: "2026-11-08",
+      approval_date: "2026-11-15",
+      installation_date: "2026-11-30",
+    });
+    // Still in the sales pipeline, but a sale_date is filled in: counts as sold.
+    fake.deals.set("601", {
+      pipeline: "p-sales",
+      dealstage: "s-proposal",
+      createdate: "2026-11-02T00:00:00Z",
+      sale_date: "2026-11-09",
+    });
+    fake.leadDeals.set("10", ["600"]);
+    fake.leadDeals.set("11", ["601"]);
+
+    const { outcomes } = await reader(fake).read([
+      { hubspotLeadId: "10", contactId: null, receivedAt: received },
+      { hubspotLeadId: "11", contactId: null, receivedAt: received },
+    ]);
+    const [a, b] = outcomes;
+    expect(a!.deal).toMatchObject({ sold: true });
+    expect(a!.deal!.soldAt?.toISOString()).toBe("2026-11-08T00:00:00.000Z");
+    expect(a!.deal!.approvedAt?.toISOString()).toBe("2026-11-15T00:00:00.000Z");
+    expect(a!.deal!.installedAt?.toISOString()).toBe("2026-11-30T00:00:00.000Z");
+    expect(b!.deal).toMatchObject({ sold: true, lost: false, installedAt: null });
+    expect(b!.deal!.soldAt?.toISOString()).toBe("2026-11-09T00:00:00.000Z");
+  });
+
   it("reads products from the lead (else its contact) and campaigns from the lead only", async () => {
     const fake = setup();
     // Lead 10 has its own values: they win over the contact's.
@@ -261,6 +296,8 @@ describe("sale value and deal choice", () => {
     lostReason: null,
     sold: false,
     soldAt: null,
+    approvedAt: null,
+    installedAt: null,
     saleValue: null,
     saleValueField: null,
     quoteValue: null,

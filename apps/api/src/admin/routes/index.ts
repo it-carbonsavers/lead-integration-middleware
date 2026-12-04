@@ -36,6 +36,7 @@ import { adminPerformanceRoutes } from "./performance.js";
 import { adminRecordingRoutes } from "./recordings.js";
 import { adminSystemRoutes } from "./system.js";
 import { adminOverviewRoutes } from "./overview.js";
+import { adminNotificationRoutes } from "./notifications.js";
 
 export interface AdminRouteOptions {
   db: Kysely<Database>;
@@ -186,4 +187,5 @@ export async function adminRoutes(app: FastifyInstance, opts: AdminRouteOptions)
   await app.register(adminRecordingRoutes, deps);
   await app.register(adminSystemRoutes, deps);
   await app.register(adminOverviewRoutes, deps);
+  await app.register(adminNotificationRoutes, deps);
 }

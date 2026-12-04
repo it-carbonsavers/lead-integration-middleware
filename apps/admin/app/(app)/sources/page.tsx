@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import { Plug, Plus } from "lucide-react";
+import { Plug, Plus, SearchX } from "lucide-react";
 import { api } from "@/lib/api";
 import { RecordingHealth, type Source } from "@/components/sources";
 import {
@@ -15,6 +15,8 @@ import {
   Modal,
   PageHeader,
   pct,
+  SearchInput,
+  Segmented,
   StatusPill,
   Table,
   TableSkeleton,
@@ -109,6 +111,16 @@ export default function SourcesPage() {
     [],
   );
   const [adding, setAdding] = useState(false);
+  const [search, setSearch] = useState("");
+  const [period, setPeriod] = useState<"30d" | "all">("30d");
+  const q = search.trim().toLowerCase();
+  const items = (data?.items ?? []).filter(
+    (s) =>
+      !q ||
+      s.display_name.toLowerCase().includes(q) ||
+      s.code.toLowerCase().includes(q) ||
+      (s.hubspot_lead_company ?? "").toLowerCase().includes(q),
+  );
   return (
     <>
       <PageHeader
@@ -121,6 +133,28 @@ export default function SourcesPage() {
         }
       />
       <ErrorBanner error={error} onRetry={reload} />
+      {!!data?.items.length && (
+        <div className="mb-4 flex flex-wrap items-center gap-3">
+          <div className="min-w-[220px] max-w-md flex-1">
+            <SearchInput
+              value={search}
+              onChange={setSearch}
+              placeholder="Search name, code or HubSpot lead company"
+            />
+          </div>
+          <Segmented<"30d" | "all">
+            value={period}
+            onChange={setPeriod}
+            options={[
+              { value: "30d", label: "Last 30 days" },
+              { value: "all", label: "All time" },
+            ]}
+          />
+          <span className="text-sm text-slate-500">
+            {q ? `${items.length} of ${data.items.length} sources` : `${data.items.length} sources`}
+          </span>
+        </div>
+      )}
       <Card padded={false}>
         {!data || (loading && !data.items.length) ? (
           error && !data ? null : (
@@ -132,13 +166,21 @@ export default function SourcesPage() {
             title="No lead sources yet"
             text="Add the first provider to give them API access."
           />
+        ) : !items.length ? (
+          <EmptyState
+            icon={SearchX}
+            title="No sources match your search"
+            text="Try a different name or code."
+          />
         ) : (
           <Table
             loading={loading}
             head={
               <tr>
                 <Th>Source</Th>
-                <Th className="text-right">Leads (30 days)</Th>
+                <Th className="text-right">
+                  {period === "30d" ? "Leads (30 days)" : "Leads (all time)"}
+                </Th>
                 <Th className="text-right">Delivered</Th>
                 <Th>API</Th>
                 <Th>Consent recordings</Th>
@@ -146,7 +188,7 @@ export default function SourcesPage() {
               </tr>
             }
           >
-            {data.items.map((s) => (
+            {items.map((s) => (
               <tr
                 key={s.id}
                 className="cursor-pointer hover:bg-slate-50"
@@ -167,8 +209,14 @@ export default function SourcesPage() {
                     {s.status !== "active" && <StatusPill status={s.status} />}
                   </div>
                 </Td>
-                <Td className="text-right tabular-nums">{s.leads_30d.toLocaleString()}</Td>
-                <Td className="text-right tabular-nums">{pct(s.delivered_30d, s.leads_30d)}</Td>
+                <Td className="text-right tabular-nums">
+                  {(period === "30d" ? s.leads_30d : s.lead_count).toLocaleString()}
+                </Td>
+                <Td className="text-right tabular-nums">
+                  {period === "30d"
+                    ? pct(s.delivered_30d, s.leads_30d)
+                    : pct(s.delivered_count, s.lead_count)}
+                </Td>
                 <Td>
                   {s.active_keys === 0 ? (
                     <StatusPill label="No active key" tone="gray" />

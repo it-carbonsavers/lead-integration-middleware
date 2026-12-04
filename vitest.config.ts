@@ -13,6 +13,7 @@ export default defineConfig({
       "@lim/jobs": src("./packages/jobs/src/index.ts"),
       "@lim/destinations": src("./packages/destinations/src/index.ts"),
       "@lim/recordings": src("./packages/recordings/src/index.ts"),
+      "@lim/notify": src("./packages/notify/src/index.ts"),
     },
   },
   test: {
