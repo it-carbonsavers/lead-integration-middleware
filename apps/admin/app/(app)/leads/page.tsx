@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { Suspense, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Download, Inbox, SearchX, X } from "lucide-react";
+import { Download, Inbox, Plus, SearchX, X } from "lucide-react";
 import { api, type Paged } from "@/lib/api";
 import { can, isProvider, useMe } from "@/lib/me";
 import { STATUS_GROUPS, type LeadRow, type Options } from "@/lib/types";
@@ -34,6 +34,8 @@ interface Submission {
   received_at: string;
   platform: string;
   outcome: string;
+  /** api: sent over the API; portal: entered in the New lead form. */
+  channel: "api" | "portal";
   http_status: number;
   external_lead_id: string | null;
   error_summary: { path: string; code: string }[] | null;
@@ -68,7 +70,7 @@ function LeadsTable() {
   const group = (params.get("group") as Group) ?? "all";
   const page = Number(params.get("page") ?? "1");
   const apiQs = new URLSearchParams();
-  for (const k of ["q", "from", "to", "platform", "agent", "consent", "duplicate"]) {
+  for (const k of ["q", "from", "to", "platform", "agent", "consent", "duplicate", "origin"]) {
     const v = params.get(k);
     if (v) apiQs.set(k, v);
   }
@@ -85,9 +87,17 @@ function LeadsTable() {
   const agents = (options.data?.agents ?? []).filter(
     (a) => !params.get("platform") || a.platform === params.get("platform"),
   );
-  const active = ["q", "from", "to", "platform", "agent", "consent", "duplicate", "status"].filter(
-    (k) => params.get(k),
-  );
+  const active = [
+    "q",
+    "from",
+    "to",
+    "platform",
+    "agent",
+    "consent",
+    "duplicate",
+    "origin",
+    "status",
+  ].filter((k) => params.get(k));
   const exportQs = new URLSearchParams(qs);
   exportQs.delete("page");
   exportQs.delete("pageSize");
@@ -181,6 +191,16 @@ function LeadsTable() {
               <option value="">Duplicates: any</option>
               <option value="true">Possible duplicates only</option>
             </Select>
+            <Select
+              value={params.get("origin") ?? ""}
+              onChange={(e) => set({ origin: e.target.value || null })}
+              aria-label="Entered via"
+            >
+              <option value="">Entered via: any</option>
+              <option value="api">API</option>
+              <option value="portal">Portal form</option>
+              {!isProvider(me) && <option value="hubspot_import">Read from HubSpot</option>}
+            </Select>
           </div>
           {active.length > 0 && (
             <button
@@ -240,6 +260,7 @@ function LeadsTable() {
                   </Link>
                   <div className="text-xs text-slate-500">
                     {l.lead_ref}
+                    {l.origin === "portal" && <span className="ml-2">· entered in portal</span>}
                     {l.possible_duplicate && (
                       <span className="ml-2 text-amber-700">· possible duplicate</span>
                     )}
@@ -304,7 +325,8 @@ function SubmissionsTable() {
     <Card padded={false}>
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 p-4">
         <p className="text-sm text-slate-500">
-          Every request sources sent, including ones we rejected and why.
+          Every lead sources sent over the API or entered in the portal, including ones we rejected
+          and why.
         </p>
         <Segmented
           value={outcome}
@@ -319,7 +341,7 @@ function SubmissionsTable() {
       <ErrorBanner error={error} onRetry={reload} />
       {!data || (loading && data.items.length === 0) ? (
         error && !data ? null : (
-          <TableSkeleton cols={5} rows={8} />
+          <TableSkeleton cols={6} rows={8} />
         )
       ) : data.items.length === 0 ? (
         <EmptyState
@@ -334,6 +356,7 @@ function SubmissionsTable() {
               <Th>Received</Th>
               <Th>Source</Th>
               <Th>Result</Th>
+              <Th>Via</Th>
               <Th>Their reference</Th>
               <Th>Why</Th>
             </tr>
@@ -346,6 +369,7 @@ function SubmissionsTable() {
               <Td>
                 <StatusPill status={s.outcome} />
               </Td>
+              <Td className="text-slate-600">{s.channel === "portal" ? "Portal" : "API"}</Td>
               <Td>
                 {s.lead_ref ? (
                   <Link className="hover:underline" href={`/leads/${s.lead_ref}`}>
@@ -382,6 +406,7 @@ function SubmissionsTable() {
 }
 
 function View() {
+  const me = useMe();
   const params = useSearchParams();
   const tab = params.get("tab") === "submissions" ? "submissions" : "leads";
   return (
@@ -389,6 +414,13 @@ function View() {
       <PageHeader
         title="Leads"
         description="Every lead received from your sources, where it was delivered, and its consent recording."
+        actions={
+          can(me, "leads.create") && (
+            <Link href="/leads/new">
+              <Button icon={Plus}>New lead</Button>
+            </Link>
+          )
+        }
       />
       <Tabs
         active={tab}

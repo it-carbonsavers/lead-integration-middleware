@@ -42,6 +42,8 @@ export const leadFilterSchema = z.object({
     .enum(["not_captured", "awaiting_recording", "received", "matched", "unmatched", "overdue"])
     .optional(),
   duplicate: z.enum(["true", "false"]).optional(),
+  /** How the lead arrived: provider API, portal form, or read from HubSpot. */
+  origin: z.enum(["api", "portal", "hubspot_import"]).optional(),
   q: z.string().trim().max(200).optional(),
 });
 export type LeadFilter = z.infer<typeof leadFilterSchema>;
@@ -77,6 +79,7 @@ export function applyLeadFilters(
   if (f.consent) qb = qb.where("leads.consent_status", "=", f.consent);
   if (f.duplicate === "true") qb = qb.where("leads.possible_duplicate_of", "is not", null);
   if (f.duplicate === "false") qb = qb.where("leads.possible_duplicate_of", "is", null);
+  if (f.origin) qb = qb.where("leads.origin", "=", f.origin);
 
   const q = f.q;
   if (q) {

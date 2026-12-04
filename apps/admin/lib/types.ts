@@ -10,6 +10,8 @@ export interface LeadRow {
   email: string | null;
   status: string;
   consent_status: string;
+  /** api: sent over the API; portal: entered in the New lead form; hubspot_import: read from HubSpot. */
+  origin: "api" | "portal" | "hubspot_import";
   possible_duplicate_of: string | null;
   possible_duplicate: boolean;
   transferred_at: string;

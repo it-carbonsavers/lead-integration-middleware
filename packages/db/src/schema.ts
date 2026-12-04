@@ -197,8 +197,11 @@ export interface LeadsTable {
   delivered_at: Date | null;
   destination_id: string | null;
   destination_ids: Json;
-  /** api: sent by the provider; hubspot_import: an existing HubSpot lead read for reporting. */
-  origin: Generated<"api" | "hubspot_import">;
+  /**
+   * api: sent by the provider over the API; portal: entered in the web portal;
+   * hubspot_import: an existing HubSpot lead read for reporting.
+   */
+  origin: Generated<"api" | "portal" | "hubspot_import">;
   attempt_count: Generated<number>;
   last_error_code: string | null;
   retention_until: Date;
@@ -215,6 +218,9 @@ export interface SubmissionsTable {
   request_id: string;
   source_ip: string | null;
   outcome: "accepted" | "duplicate" | "rejected";
+  /** api: POST /v1/leads; portal: the New lead form (admin_user_id says who entered it). */
+  channel: Generated<"api" | "portal">;
+  admin_user_id: string | null;
   http_status: number;
   error_summary: ColumnType<unknown, string | null | undefined, string | null>;
   payload_enc: Buffer | null;

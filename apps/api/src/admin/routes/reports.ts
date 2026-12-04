@@ -23,7 +23,7 @@ import {
 import type { AdminRouteOptions } from "./index.js";
 
 const reportQuery = leadFilterSchema
-  .pick({ from: true, to: true, dateField: true, platform: true })
+  .pick({ from: true, to: true, dateField: true, platform: true, origin: true })
   .extend({
     groupBy: z.enum(["none", "day", "week", "month"]).default("none"),
   });
@@ -83,6 +83,9 @@ export async function adminReportRoutes(app: FastifyInstance, opts: AdminRouteOp
     if (q.platform) qb = qb.where("p.code", "=", q.platform);
     if (q.from) qb = qb.where("s.received_at", ">=", dayStart(q.from, tz));
     if (q.to) qb = qb.where("s.received_at", "<", dayEnd(q.to, tz));
+    // Leads read from HubSpot have no submissions; API and portal ones match on the channel.
+    if (q.origin === "hubspot_import") qb = qb.where(sql<boolean>`false`);
+    else if (q.origin) qb = qb.where("s.channel", "=", q.origin);
     return qb.execute();
   };
 
@@ -105,6 +108,10 @@ export async function adminReportRoutes(app: FastifyInstance, opts: AdminRouteOp
         .select(["leads.status", sql<number>`count(*)::int`.as("n")])
         .groupBy("leads.status")
         .execute();
+      const byOrigin = await applyLeadFilters(baseLeadQuery(db, req.admin!), filterOf(q), config)
+        .select(["leads.origin", sql<number>`count(*)::int`.as("n")])
+        .groupBy("leads.origin")
+        .execute();
       const t = totals!;
       return {
         range: { from: q.from ?? null, to: q.to ?? null, dateField: q.dateField, timezone: tz },
@@ -117,11 +124,14 @@ export async function adminReportRoutes(app: FastifyInstance, opts: AdminRouteOp
         },
         by_status: Object.fromEntries(byStatus.map((s) => [s.status, s.n])),
         by_consent: Object.fromEntries(byConsent.map((s) => [s.consent_status, s.n])),
+        /** api: sent over the API; portal: entered in the New lead form; hubspot_import: read from HubSpot. */
+        by_origin: Object.fromEntries(byOrigin.map((s) => [s.origin, s.n])),
         drilldown: filterToQuery({
           from: q.from,
           to: q.to,
           dateField: q.dateField,
           platform: q.platform,
+          origin: q.origin,
         }),
       };
     },
@@ -170,6 +180,7 @@ export async function adminReportRoutes(app: FastifyInstance, opts: AdminRouteOp
               from: rr.period_start ?? q.from,
               to: rr.period_end ?? q.to,
               dateField: q.dateField,
+              origin: q.origin,
             }),
           };
         }),
@@ -207,6 +218,7 @@ export async function adminReportRoutes(app: FastifyInstance, opts: AdminRouteOp
             from: q.from,
             to: q.to,
             dateField: q.dateField,
+            origin: q.origin,
           }),
         })),
       };

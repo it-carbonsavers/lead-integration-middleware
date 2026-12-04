@@ -676,9 +676,12 @@ describe("lead-provider portal logins", () => {
     const me = (await providerB.get("/auth/me")).json();
     expect(me).toMatchObject({ platform: "PRVB", roles: ["provider_viewer"] });
     expect(me.permissions).toEqual([
+      "leads.create",
       "leads.export",
       "leads.read",
+      "recordings.link",
       "recordings.read",
+      "recordings.upload",
       "reports.read",
     ]);
   });

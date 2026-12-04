@@ -67,6 +67,8 @@ curl -s $API_URL/v1/ping -H "Authorization: Bearer $KEY"
 
 Unknown fields are rejected, so typos are caught immediately.
 
+Leads can also be entered by hand in the portal (**Leads → New lead**), optionally with the consent recording. The same rules, duplicate checks and delivery apply, and the lead is marked as entered in the portal.
+
 The field list is the current working assumption and will be confirmed with the client before go-live.
 
 ### Responses

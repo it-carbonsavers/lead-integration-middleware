@@ -8,7 +8,7 @@ import type { Options } from "@/lib/types";
 import { Button, Field, Modal, Select, useLoad } from "@/components/ui";
 import { LeadPicker, useSourceLeads } from "@/components/lead-picker";
 
-type Result =
+export type UploadResult =
   | { state: "uploading" }
   | { state: "matched"; leadRef: string; name?: string | undefined }
   | { state: "not_matched" }
@@ -16,14 +16,62 @@ type Result =
   | { state: "rejected"; reason: string }
   | { state: "error"; message: string };
 
-const REASON: Record<string, string> = {
+export const UPLOAD_REASON: Record<string, string> = {
   content_does_not_match_type: "The file is not real audio of the stated type.",
   file_too_large: "The file is larger than the size limit.",
   invalid_file_name_or_type: "Use mp3, wav, m4a or ogg, with letters, digits, . _ - in the name.",
   empty_file: "The file is empty.",
 };
 
-const MAX_MB = 50;
+export const MAX_MB = 50;
+export const RECORDING_ACCEPT = ".wav,.mp3,.m4a,.ogg,audio/*";
+
+/**
+ * Uploads one recording file. With leadRef it is attached to that lead (same source); otherwise
+ * it is matched by its file name. Staff pass the source code as platform.
+ */
+export async function uploadRecordingFile(
+  file: File,
+  /** fileName: send the file under this name instead of its own (e.g. one with spaces). */
+  opts: { platform?: string; leadRef?: string; fileName?: string } = {},
+): Promise<Exclude<UploadResult, { state: "uploading" }>> {
+  if (file.size > MAX_MB * 1024 * 1024) return { state: "rejected", reason: "file_too_large" };
+  try {
+    const qs = new URLSearchParams({ filename: opts.fileName ?? file.name });
+    if (opts.platform) qs.set("platform", opts.platform);
+    if (opts.leadRef) qs.set("lead_ref", opts.leadRef);
+    const res = await fetch(`/admin-api/recordings/upload?${qs}`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "content-type": "application/octet-stream", "x-lim-admin": "1" },
+      body: file,
+    });
+    const body = (await res.json().catch(() => ({}))) as {
+      result?: string;
+      lead_ref?: string;
+      reason?: string;
+      title?: string;
+      errors?: { path: string; code: string }[];
+    };
+    return body.result === "matched"
+      ? { state: "matched", leadRef: body.lead_ref ?? "" }
+      : body.result === "not_matched"
+        ? { state: "not_matched" }
+        : body.result === "duplicate"
+          ? { state: "duplicate" }
+          : body.result === "rejected"
+            ? { state: "rejected", reason: body.reason ?? "" }
+            : {
+                state: "error",
+                message:
+                  body.errors?.[0]?.code === "empty_file"
+                    ? "The file is empty."
+                    : (body.title ?? `Upload failed (${res.status})`),
+              };
+  } catch {
+    return { state: "error", message: "Upload failed. Check your connection and retry." };
+  }
+}
 
 /** Upload consent recordings in the portal: the same checks and matching as an SFTP upload. */
 export function UploadRecordings({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
@@ -35,7 +83,7 @@ export function UploadRecordings({ onClose, onDone }: { onClose: () => void; onD
   );
   const [platform, setPlatform] = useState("");
   const [files, setFiles] = useState<File[]>([]);
-  const [results, setResults] = useState<Record<string, Result>>({});
+  const [results, setResults] = useState<Record<string, UploadResult>>({});
   const [busy, setBusy] = useState(false);
   // Optional lead chosen per file; empty = match by the file name.
   const [leadFor, setLeadFor] = useState<Record<string, string>>({});
@@ -48,44 +96,12 @@ export function UploadRecordings({ onClose, onDone }: { onClose: () => void; onD
     setBusy(true);
     for (const file of files) {
       setResults((r) => ({ ...r, [file.name]: { state: "uploading" } }));
-      let result: Result;
-      if (file.size > MAX_MB * 1024 * 1024) {
-        result = { state: "rejected", reason: "file_too_large" };
-      } else {
-        try {
-          const qs = new URLSearchParams({ filename: file.name });
-          if (!provider) qs.set("platform", platform);
-          if (leadFor[file.name]) qs.set("lead_ref", leadFor[file.name]!);
-          const res = await fetch(`/admin-api/recordings/upload?${qs}`, {
-            method: "POST",
-            credentials: "same-origin",
-            headers: { "content-type": "application/octet-stream", "x-lim-admin": "1" },
-            body: file,
-          });
-          const body = (await res.json().catch(() => ({}))) as {
-            result?: string;
-            lead_ref?: string;
-            reason?: string;
-            title?: string;
-          };
-          result =
-            body.result === "matched"
-              ? {
-                  state: "matched",
-                  leadRef: body.lead_ref ?? "",
-                  name: leadName(body.lead_ref ?? ""),
-                }
-              : body.result === "not_matched"
-                ? { state: "not_matched" }
-                : body.result === "duplicate"
-                  ? { state: "duplicate" }
-                  : body.result === "rejected"
-                    ? { state: "rejected", reason: body.reason ?? "" }
-                    : { state: "error", message: body.title ?? `Upload failed (${res.status})` };
-        } catch {
-          result = { state: "error", message: "Upload failed. Check your connection and retry." };
-        }
-      }
+      const uploaded = await uploadRecordingFile(file, {
+        ...(provider ? {} : { platform }),
+        ...(leadFor[file.name] ? { leadRef: leadFor[file.name]! } : {}),
+      });
+      const result: UploadResult =
+        uploaded.state === "matched" ? { ...uploaded, name: leadName(uploaded.leadRef) } : uploaded;
       setResults((r) => ({ ...r, [file.name]: result }));
     }
     setBusy(false);
@@ -148,7 +164,7 @@ export function UploadRecordings({ onClose, onDone }: { onClose: () => void; onD
             ref={input}
             type="file"
             multiple
-            accept=".wav,.mp3,.m4a,.ogg,audio/*"
+            accept={RECORDING_ACCEPT}
             className="hidden"
             onChange={(e) => {
               setFiles([...(e.target.files ?? [])]);
@@ -212,7 +228,7 @@ export function UploadRecordings({ onClose, onDone }: { onClose: () => void; onD
   );
 }
 
-function ResultIcon({ result }: { result?: Result }) {
+function ResultIcon({ result }: { result?: UploadResult }) {
   if (!result) return <FileAudio className="mt-0.5 h-4 w-4 shrink-0 text-slate-400" />;
   if (result.state === "uploading")
     return <Loader2 className="mt-0.5 h-4 w-4 shrink-0 animate-spin text-slate-500" />;
@@ -223,7 +239,7 @@ function ResultIcon({ result }: { result?: Result }) {
   return <CircleAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />;
 }
 
-function ResultText({ result, size }: { result?: Result; size: number }) {
+function ResultText({ result, size }: { result?: UploadResult; size: number }) {
   const kb = `${Math.max(1, Math.round(size / 1024))} KB`;
   if (!result) return <>{kb} · ready to upload</>;
   switch (result.state) {
@@ -243,7 +259,7 @@ function ResultText({ result, size }: { result?: Result; size: number }) {
     case "duplicate":
       return <>Already received earlier (same file).</>;
     case "rejected":
-      return <>Rejected: {REASON[result.reason] ?? result.reason}</>;
+      return <>Rejected: {UPLOAD_REASON[result.reason] ?? result.reason}</>;
     case "error":
       return <>{result.message}</>;
   }

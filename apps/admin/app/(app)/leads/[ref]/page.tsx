@@ -27,7 +27,7 @@ import {
 interface LeadDetail {
   lead_ref: string;
   external_lead_id: string;
-  origin: "api" | "hubspot_import";
+  origin: "api" | "portal" | "hubspot_import";
   platform: { code: string; name: string };
   agent: { id: string; external_agent_id: string; name: string | null } | null;
   status: string;
@@ -382,6 +382,15 @@ export default function LeadDetailPage() {
                 {
                   label: "Agent",
                   value: d.agent ? (d.agent.name ?? d.agent.external_agent_id) : "—",
+                },
+                {
+                  label: "Entered via",
+                  value:
+                    d.origin === "portal"
+                      ? "Portal form"
+                      : d.origin === "hubspot_import"
+                        ? "Read from HubSpot"
+                        : "API",
                 },
                 { label: "Campaign", value: d.campaign ?? "—" },
                 { label: "Interest", value: d.product_interest?.replace(/_/g, " ") ?? "—" },
