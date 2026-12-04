@@ -6,7 +6,7 @@
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import pino from "pino";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { QUEUES } from "@lim/core";
+import { decrypt, QUEUES } from "@lim/core";
 import {
   createDestination,
   createOrganisation,
@@ -219,10 +219,40 @@ describe("POST /admin/v1/leads (New lead form)", () => {
     expect((await leadRow(ref)).status).toBe("delivered");
     const rec = await t.db
       .selectFrom("mock_destination_records")
-      .select("lead_ref")
+      .select("payload_enc")
       .where("lead_ref", "=", ref)
-      .executeTakeFirst();
-    expect(rec).toBeDefined();
+      .executeTakeFirstOrThrow();
+    // Same HubSpot mapping as an API lead, incl. the general Lead fields; Lead Company falls
+    // back to the source's display name when no "HubSpot Lead Company" is set.
+    const payload = JSON.parse(decrypt(rec.payload_enc, t.config.APP_ENCRYPTION_KEY));
+    expect(payload.lead.properties).toMatchObject({
+      lim_source_platform: "PRVA",
+      customer_name__of_contact_: "Test Portal",
+      lead_phone_number: "+61491570006",
+      lead_company: "Source A",
+      lead_agent_name: "Test Agent",
+    });
+    expect(payload.lead.properties.lead_consent_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+
+    await t.db
+      .updateTable("platforms")
+      .set({ hubspot_lead_company: "TEST Lead Company A" })
+      .where("id", "=", platformA.id)
+      .execute();
+    const ref2 = (await providerA.create({ lead: lead() })).json().lead_ref as string;
+    await deliverLead(
+      { db: t.db, config: t.config, log: pino({ level: "silent" }) },
+      { id: "j-portal-2", retryCount: 0, data: { leadId: (await leadRow(ref2)).id } },
+    );
+    const rec2 = await t.db
+      .selectFrom("mock_destination_records")
+      .select("payload_enc")
+      .where("lead_ref", "=", ref2)
+      .executeTakeFirstOrThrow();
+    expect(
+      JSON.parse(decrypt(rec2.payload_enc, t.config.APP_ENCRYPTION_KEY)).lead.properties
+        .lead_company,
+    ).toBe("TEST Lead Company A");
   });
 
   it("shows portal leads in the provider's lead list and submission log", async () => {

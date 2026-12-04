@@ -142,7 +142,7 @@ export async function deliverLead(deps: DeliverDeps, job: DeliverJob): Promise<D
     const adapter = deps.adapterFor
       ? deps.adapterFor(destination)
       : createAdapter(destination, { db, config, ...deps.adapterDeps });
-    const canonical = await buildCanonical(db, lead, keys);
+    const canonical = await buildCanonical(db, lead, keys, deps.config.REPORT_TIMEZONE);
     const existing = Object.fromEntries(
       Object.entries(lead.destination_ids ?? {}).filter(([, v]) => typeof v === "string"),
     ) as Record<string, string>;
@@ -250,10 +250,11 @@ async function buildCanonical(
   db: Kysely<Database>,
   lead: Lead,
   keys: { encryptionKey: string; blindIndexKey: string },
+  timeZone: string,
 ) {
   const platform = await db
     .selectFrom("platforms")
-    .select("code")
+    .select(["code", "display_name", "hubspot_lead_company"])
     .where("id", "=", lead.platform_id)
     .executeTakeFirstOrThrow();
   const agent = lead.agent_id
@@ -267,6 +268,8 @@ async function buildCanonical(
     lead,
     {
       platformCode: platform.code,
+      leadCompany: platform.hubspot_lead_company?.trim() || platform.display_name,
+      timeZone,
       agent: agent
         ? {
             externalId: agent.external_agent_id,

@@ -67,6 +67,44 @@ describe("HubSpot adapter", () => {
     expect(fake.calls).toHaveLength(0);
   });
 
+  it("fills the portal's general Lead fields (address, lead company, contact details)", async () => {
+    const fake = new FakeHubSpot();
+    await adapter(fake).deliver(
+      canonical({
+        leadCompany: "TEST Provider",
+        notes: "TEST note",
+        consent: {
+          verbal: true,
+          status: "awaiting_recording",
+          recordingRef: null,
+          date: "2026-11-17",
+        },
+      }),
+      ctx(),
+    );
+    expect(fake.leads[0]!.properties).toMatchObject({
+      customer_name__of_contact_: "Alex Example",
+      email_address: "alex@example.com",
+      lead_phone_number: "+61491570006",
+      address: "1 Example St, Sampletown",
+      stateregion: "NSW",
+      postal_code: "2000",
+      lead_company: "TEST Provider",
+      lead_agent_name: "Agent One",
+      lead_notes: "TEST note",
+      lead_consent_date: "2026-11-17",
+    });
+    // Empty values are left out, never sent as blanks.
+    const bare = new FakeHubSpot();
+    await adapter(bare).deliver(
+      canonical({ customer: { ...canonical().customer, email: null, address: null } }),
+      ctx(),
+    );
+    const props = bare.leads[0]!.properties;
+    for (const k of ["email_address", "address", "lead_company", "lead_notes", "lead_consent_date"])
+      expect(props[k]).toBeUndefined();
+  });
+
   it("fails permanently without a token", async () => {
     const fake = new FakeHubSpot();
     await expect(

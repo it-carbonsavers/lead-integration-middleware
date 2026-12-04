@@ -30,7 +30,17 @@ export interface CanonicalLead {
   campaign: string | null;
   productInterest: string | null;
   energyPlan: string | null;
-  consent: { verbal: boolean; status: string; recordingRef: string | null };
+  consent: {
+    verbal: boolean;
+    status: string;
+    recordingRef: string | null;
+    /** Day consent was captured (YYYY-MM-DD, report time zone): captured_at, else the transfer day. */
+    date?: string | null;
+  };
+  /** The source's "HubSpot Lead Company" (falls back to its display name). */
+  leadCompany?: string | null;
+  /** Free-text notes sent with the lead. */
+  notes?: string | null;
   /** Test-only hint honoured by the mock destination (from extra.simulate). Ignored by real adapters. */
   simulate?: string | null;
 }
