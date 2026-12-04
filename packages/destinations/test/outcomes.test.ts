@@ -124,6 +124,44 @@ describe("HubSpot outcome reader", () => {
     expect(b!.deal!.soldAt?.toISOString()).toBe("2026-11-09T00:00:00.000Z");
   });
 
+  it("does not count a deal that fell through as sold, even in a sold pipeline", async () => {
+    const fake = setup();
+    // Cancelled in an Assessments pipeline, with a sale date: the customer did not go ahead.
+    fake.deals.set("700", {
+      pipeline: "p-assess",
+      dealstage: "a-x",
+      createdate: "2026-11-02T00:00:00Z",
+      "hs_v2_date_entered_a-1": "2026-11-10T00:00:00Z",
+      sale_date: "2026-11-08",
+      amount: "4500",
+    });
+    // Closed lost in a sold pipeline.
+    fake.deals.set("701", {
+      pipeline: "p-assess",
+      dealstage: "a-1",
+      createdate: "2026-11-02T00:00:00Z",
+      hs_is_closed_lost: "true",
+      closed_lost_reason: "Changed mind",
+    });
+    fake.leadDeals.set("10", ["700"]);
+    fake.leadDeals.set("11", ["701"]);
+
+    const { outcomes } = await reader(fake).read([
+      { hubspotLeadId: "10", contactId: null, receivedAt: received },
+      { hubspotLeadId: "11", contactId: null, receivedAt: received },
+    ]);
+    const [a, b] = outcomes;
+    expect(a!.deal).toMatchObject({
+      stage: "Customer Cancelled❌❌",
+      sold: false,
+      lost: true,
+      lostReason: "Customer Cancelled",
+      saleValue: null,
+      installedAt: null,
+    });
+    expect(b!.deal).toMatchObject({ sold: false, lost: true, lostReason: "Changed mind" });
+  });
+
   it("reads products from the lead (else its contact) and campaigns from the lead only", async () => {
     const fake = setup();
     // Lead 10 has its own values: they win over the contact's.

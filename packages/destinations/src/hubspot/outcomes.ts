@@ -9,7 +9,8 @@
  *     lead was received. Older deals of returning customers are never credited.
  *  2. (applied by the reports) report by the date the lead was received.
  *  3. A sale is a deal in an Assessments or Installations pipeline, or one with a sale_date (or
- *     installation_date) filled in, not the "won" flag. The sale date is sale_date when set.
+ *     installation_date) filled in, not the "won" flag, unless the deal fell through (a cancelled,
+ *     lost or does-not-qualify stage, or closed lost). The sale date is sale_date when set.
  *     Sale value: total_amount, falling back to amount when it is empty.
  */
 
@@ -485,6 +486,9 @@ export function segmentFields(
   };
 }
 
+/** Deal stages where the customer did not go ahead: "Customer Cancelled", "Lost Customer", "[LOST] - Duplicate Deal", "Does Not Qualify". */
+const FELL_THROUGH = /cancel|\blost\b|not qualify|disqualif/i;
+
 export function toDealOutcome(
   d: HsObject,
   pipelines: Pipeline[],
@@ -498,14 +502,17 @@ export function toDealOutcome(
   const soldPipeline = soldPipelines.find((x) => x.id === pipelineId);
   const saleDate = date(p["sale_date"]);
   const installedAt = date(p["installation_date"]);
+  // A deal that fell through (cancelled, lost, does not qualify) is never a sale, even in a sold
+  // pipeline or with a sale date: the customer did not go ahead.
+  const fellThrough = p["hs_is_closed_lost"] === "true" || FELL_THROUGH.test(stageLabel);
   // Sold: in a sold pipeline, or a sale (or installation) date is filled in on the deal.
-  const sold = !!soldPipeline || !!saleDate || !!installedAt;
+  const sold = !fellThrough && (!!soldPipeline || !!saleDate || !!installedAt);
   const entered = soldPipeline
     ? soldPipeline.stages
         .map((s) => date(p[`hs_v2_date_entered_${s.id}`]))
         .filter((x): x is Date => !!x)
     : [];
-  const lost = !sold && (p["hs_is_closed_lost"] === "true" || /\blost\b/i.test(stageLabel));
+  const lost = fellThrough;
   const sale = saleValue(p);
   return {
     dealId: d.id,
@@ -515,11 +522,11 @@ export function toDealOutcome(
     proposalSentAt: date(p["proposal_sent_date"]),
     proposalStatus: text(p["opensolar_proposal_status"]),
     lost,
-    lostReason: lost ? text(p["closed_lost_reason"]) : null,
+    // No closed-lost reason (common for cancelled deals): the stage says why, e.g. "Customer Cancelled".
+    lostReason: lost ? (text(p["closed_lost_reason"]) ?? plainLabel(stageLabel)) : null,
     sold,
     soldAt:
-      saleDate ??
-      (entered.length ? new Date(Math.min(...entered.map((x) => x.getTime()))) : null),
+      saleDate ?? (entered.length ? new Date(Math.min(...entered.map((x) => x.getTime()))) : null),
     approvedAt: date(p["approval_date"]),
     installedAt: sold ? installedAt : null,
     saleValue: sold ? sale.value : null,
@@ -560,6 +567,15 @@ export function pickCreditedDeal(all: DealOutcome[]): DealOutcome | null {
     return (b.createdAt?.getTime() ?? 0) - (a.createdAt?.getTime() ?? 0);
   });
   return sorted[0] ?? null;
+}
+
+/** A stage label without emoji and extra spaces, so "Customer Cancelled❌❌ " reads "Customer Cancelled". */
+export function plainLabel(label: string): string | null {
+  const t = label
+    .replace(/[^\p{L}\p{N}\s\-[\]/&()+.,']/gu, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return t || null;
 }
 
 function text(v: string | null | undefined): string | null {
