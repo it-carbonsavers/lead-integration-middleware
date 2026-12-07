@@ -28,6 +28,7 @@ import * as m0019 from "./migrations/0019_sale_install_dates.js";
 import * as m0020 from "./migrations/0020_portal_lead_entry.js";
 import * as m0021 from "./migrations/0021_lead_group_key.js";
 import * as m0022 from "./migrations/0022_partner_signals.js";
+import * as m0023 from "./migrations/0023_outcome_signal_dates.js";
 
 export const MIGRATIONS: Record<string, Migration> = {
   "0001_foundation": m0001,
@@ -52,6 +53,7 @@ export const MIGRATIONS: Record<string, Migration> = {
   "0020_portal_lead_entry": m0020,
   "0021_lead_group_key": m0021,
   "0022_partner_signals": m0022,
+  "0023_outcome_signal_dates": m0023,
 };
 
 const TABLE = "schema_migrations";

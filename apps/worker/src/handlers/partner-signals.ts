@@ -10,7 +10,7 @@
 import { sql, type Kysely } from "kysely";
 import type { Logger } from "pino";
 import type { Env } from "@lim/config";
-import { QUEUES } from "@lim/core";
+import { PARTNER_SIGNAL_CODES, QUEUES } from "@lim/core";
 import { leadsWithPendingSignals, type Database } from "@lim/db";
 import { notify, type Mailer } from "@lim/notify";
 
@@ -68,6 +68,8 @@ async function runLeadSignals(deps: SignalDeps, job: SignalJob): Promise<SignalR
       .where("lead_id", "=", leadId)
       .where("status", "=", "pending")
       .orderBy("signal_time")
+      // Same time (stages noticed in one sync): in stage order.
+      .orderBy(sql`array_position(${sql.val([...PARTNER_SIGNAL_CODES])}::text[], signal)`)
       .orderBy("created_at")
       .execute();
 

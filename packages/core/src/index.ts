@@ -9,3 +9,4 @@ export * from "./lead-schema.js";
 export * from "./destination.js";
 export * from "./creditex.js";
 export * from "./partner-signals.js";
+export * from "./creditex-stages.js";

@@ -21,6 +21,8 @@ export interface OutcomeLookup {
   hubspotLeadId: string;
   contactId: string | null;
   receivedAt: Date;
+  /** Also read when the first connected call happened (an extra read, only when needed). */
+  wantContactedAt?: boolean;
 }
 
 export interface DealOutcome {
@@ -32,6 +34,8 @@ export interface DealOutcome {
   proposalStatus: string | null;
   lost: boolean;
   lostReason: string | null;
+  /** When the deal entered its current (fallen-through) stage, else its close date. */
+  lostAt: Date | null;
   sold: boolean;
   /**
    * The deal's sale_date; for older deals without one, the earliest date the deal entered a
@@ -60,6 +64,8 @@ export interface LeadOutcomeRead {
   disqualificationReason: string | null;
   callsAttempted: number;
   callsConnected: number;
+  /** When the connected-call count first went above 0; only read when asked for. */
+  contactedAt: Date | null;
   dealCount: number;
   /** The deal that stands for the lead's outcome (see pickCreditedDeal). */
   deal: DealOutcome | null;
@@ -145,6 +151,8 @@ const DEAL_PROPERTIES = [
   "sale_date",
   "approval_date",
   "installation_date",
+  "hs_v2_date_entered_current_stage",
+  "closedate",
 ];
 /**
  * Product fields, read from the HubSpot Lead; older leads that only have them on the contact fall
@@ -199,6 +207,16 @@ export class HubSpotOutcomeReader {
       }
     }
 
+    // First connected call: the history of the count says when it first went above 0.
+    const historyIds = lookups
+      .filter(
+        (l) =>
+          l.wantContactedAt &&
+          int(leads.get(l.hubspotLeadId)?.properties["hs_calls_connected_count"]) > 0,
+      )
+      .map((l) => l.hubspotLeadId);
+    const contactedAt = await this.firstConnectedCalls(historyIds);
+
     const contactIds = lookups
       .filter((l) => leads.has(l.hubspotLeadId))
       .map((l) => l.contactId)
@@ -217,6 +235,7 @@ export class HubSpotOutcomeReader {
           disqualificationReason: null,
           callsAttempted: 0,
           callsConnected: 0,
+          contactedAt: null,
           dealCount: 0,
           deal: null,
           deals: [],
@@ -235,6 +254,7 @@ export class HubSpotOutcomeReader {
         disqualificationReason: text(p["hs_lead_disqualification_reason"]),
         callsAttempted: int(p["hs_calls_attempted_count"]),
         callsConnected: int(p["hs_calls_connected_count"]),
+        contactedAt: contactedAt.get(l.hubspotLeadId) ?? null,
         dealCount: deals.length,
         deal: pickCreditedDeal(deals),
         deals,
@@ -497,6 +517,32 @@ export class HubSpotOutcomeReader {
     return out;
   }
 
+  /** When each lead's connected-call count first went above 0, from the property's history. */
+  private async firstConnectedCalls(ids: string[]): Promise<Map<string, Date>> {
+    const out = new Map<string, Date>();
+    for (let i = 0; i < ids.length; i += BATCH) {
+      const res = await this.client.request<{
+        results?: {
+          id: string;
+          propertiesWithHistory?: Record<string, { value: string; timestamp: string }[]>;
+        }[];
+      }>("POST", "/crm/v3/objects/leads/batch/read", {
+        properties: [],
+        propertiesWithHistory: ["hs_calls_connected_count"],
+        inputs: ids.slice(i, i + BATCH).map((id) => ({ id })),
+      });
+      for (const o of res.results ?? []) {
+        const first = (o.propertiesWithHistory?.["hs_calls_connected_count"] ?? [])
+          .filter((h) => int(h.value) > 0)
+          .map((h) => date(h.timestamp))
+          .filter((d): d is Date => !!d)
+          .sort((a, b) => a.getTime() - b.getTime())[0];
+        if (first) out.set(o.id, first);
+      }
+    }
+    return out;
+  }
+
   /** Deal ids associated with each lead or contact id. */
   private associations(from: "leads" | "contacts", ids: string[]): Promise<Map<string, string[]>> {
     return this.associationsTo(from, "deals", ids);
@@ -599,6 +645,7 @@ export function toDealOutcome(
     lost,
     // No closed-lost reason (common for cancelled deals): the stage says why, e.g. "Customer Cancelled".
     lostReason: lost ? (text(p["closed_lost_reason"]) ?? plainLabel(stageLabel)) : null,
+    lostAt: lost ? (date(p["hs_v2_date_entered_current_stage"]) ?? date(p["closedate"])) : null,
     sold,
     soldAt:
       saleDate ?? (entered.length ? new Date(Math.min(...entered.map((x) => x.getTime()))) : null),

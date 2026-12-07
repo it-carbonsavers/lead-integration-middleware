@@ -98,7 +98,12 @@ async function main(): Promise<void> {
     await boss.unschedule(QUEUES.syncOutcomes.name);
   }
   await boss.work(QUEUES.syncOutcomes.name, { batchSize: 1, localConcurrency: 1 }, async () => {
-    const r = await runOutcomeSync({ db, config, log });
+    const r = await runOutcomeSync({
+      db,
+      config,
+      log,
+      queuePartnerSignals: (leadId) => enqueuePartnerSignals(boss, leadId),
+    });
     // Recent leads still waiting: start the next run now instead of in 15 minutes.
     if (r.more)
       await boss.send(QUEUES.syncOutcomes.name, null, {

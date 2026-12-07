@@ -353,6 +353,8 @@ export interface LeadOutcomesTable {
   disqualification_reason: string | null;
   calls_attempted: Generated<number>;
   calls_connected: Generated<number>;
+  /** When the connected-call count first went above 0 (HubSpot property history). */
+  contacted_at: Date | null;
   deal_count: Generated<number>;
   deal_id: string | null;
   deal_pipeline: string | null;
@@ -362,6 +364,8 @@ export interface LeadOutcomesTable {
   proposal_status: string | null;
   lost: Generated<boolean>;
   lost_reason: string | null;
+  /** When the deal entered its cancelled / lost stage (else its close date). */
+  lost_at: Date | null;
   sold: Generated<boolean>;
   sold_at: Date | null;
   /** HubSpot deal approval_date. */

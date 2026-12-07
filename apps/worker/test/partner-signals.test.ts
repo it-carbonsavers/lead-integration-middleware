@@ -197,6 +197,14 @@ describe("send-partner-signals", () => {
     expect(received).toHaveLength(2);
   });
 
+  it("sends signals with the same time in stage order", async () => {
+    const lead = await creditexLead();
+    await addSignal(lead, "PROPOSAL_SENT", "2026-12-04T00:00:00Z");
+    await addSignal(lead, "CONTACTED", "2026-12-04T00:00:00Z");
+    await sendLeadSignals(deps(), job(lead.id));
+    expect(received.map((b) => JSON.parse(b).signal)).toEqual(["CONTACTED", "PROPOSAL_SENT"]);
+  });
+
   it("retries on any answer but 200, resending the same body and signal_time", async () => {
     const lead = await creditexLead();
     await addSignal(lead, "LEAD_ACCEPTED", "2026-12-01T02:20:00Z");

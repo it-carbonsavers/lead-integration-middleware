@@ -329,35 +329,25 @@ export async function deliverLead(deps: DeliverDeps, job: DeliverJob): Promise<D
   }
 }
 
-/** One LEAD_ACCEPTED per Ref ID; leads sent together name each other in a remark. */
+/** One LEAD_ACCEPTED per Ref ID sent. */
 export function leadAcceptedSignals(
   leads: { id: string; external_lead_id: string | null }[],
   at: Date,
   timeZone: string,
 ): NewPartnerSignal[] {
-  const refs = leads.map((l) => l.external_lead_id).filter((r): r is string => Boolean(r));
   return leads.flatMap((l) => {
     if (!l.external_lead_id) return [];
-    const others = refs.filter((r) => r !== l.external_lead_id);
-    const body = creditexSignalBody(
-      {
-        refId: l.external_lead_id,
-        signal: "LEAD_ACCEPTED",
-        at,
-        partnerStatus: "Lead created",
-        remarks: others.length
-          ? `Same enquiry as ${others.join(", ")}: created as one lead in our CRM.`
-          : null,
-      },
-      timeZone,
-    );
+    const refId = l.external_lead_id;
     return [
       {
         leadId: l.id,
-        refId: l.external_lead_id,
+        refId,
         signal: "LEAD_ACCEPTED" as const,
         signalTime: at,
-        payload: body,
+        payload: creditexSignalBody(
+          { refId, signal: "LEAD_ACCEPTED", at, partnerStatus: "Lead created" },
+          timeZone,
+        ),
       },
     ];
   });

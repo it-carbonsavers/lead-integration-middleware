@@ -1,6 +1,7 @@
 /**
  * In-memory stand-in for the HubSpot read endpoints used by the outcome reader: pipelines,
- * batch reads and searches of leads, contacts and deals, and v4 association batch reads. No
+ * batch reads (with property history for leads) and searches of leads, contacts and deals, and
+ * v4 association batch reads. No
  * network is involved.
  */
 
@@ -13,6 +14,8 @@ export class FakeHubSpotCrm {
   contactDeals = new Map<string, string[]>();
   leadContacts = new Map<string, string[]>();
   contacts = new Map<string, Props>();
+  /** Property history per lead, as HubSpot returns it for propertiesWithHistory. */
+  leadHistory = new Map<string, Record<string, { value: string; timestamp: string }[]>>();
   calls: { method: string; path: string }[] = [];
   /** Like HubSpot, a search query cannot page past this many results (400 beyond it). */
   searchLimit = 10_000;
@@ -106,8 +109,20 @@ export class FakeHubSpotCrm {
       return json(200, { results: assoc(this.leadContacts, ids) });
     if (method === "POST" && p === "/crm/v3/objects/contacts/batch/read")
       return json(200, { results: read(this.contacts, ids, body.properties) });
-    if (method === "POST" && p === "/crm/v3/objects/leads/batch/read")
-      return json(200, { results: read(this.leads, ids, body.properties) });
+    if (method === "POST" && p === "/crm/v3/objects/leads/batch/read") {
+      const results = read(this.leads, ids, body.properties);
+      const withHistory = (body.propertiesWithHistory ?? []) as string[];
+      if (!withHistory.length) return json(200, { results });
+      return json(200, {
+        results: results.map((r) => {
+          const h = this.leadHistory.get(r.id) ?? {};
+          return {
+            ...r,
+            propertiesWithHistory: Object.fromEntries(withHistory.map((k) => [k, h[k] ?? []])),
+          };
+        }),
+      });
+    }
 
     if (this.dealsStatus !== 200 && (p.includes("/deals") || p.includes("/associations/")))
       return json(this.dealsStatus, { category: "MISSING_SCOPES" });

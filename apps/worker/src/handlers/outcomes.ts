@@ -13,6 +13,10 @@
  *  2. Leads never read yet (new leads, a new source's imported leads).
  *  3. At night (1 to 6 am, report time zone): any lead not read in the last 20 hours, as a
  *     safety net for what a change check cannot see (a deal deleted or unlinked).
+ * Creditex leads whose deal is sold but not yet installed keep being read after the
+ * OUTCOME_SYNC_WINDOW_DAYS window ends, so Creditex still hears when the job is installed.
+ * Each time a Creditex lead is read, any new status updates for Creditex are queued
+ * (see creditex-signals.ts).
  * While any of these are waiting the run reports `more` and the worker starts the next run
  * straight away. The check time only moves forward once every changed lead has been read.
  */
@@ -27,6 +31,7 @@ import {
   type LeadOutcomeRead,
   type OutcomeLookup,
 } from "@lim/destinations";
+import { creditexPlatformId, raiseCreditexSignals } from "./creditex-signals.js";
 import { importHubSpotLeads, type ImportResult } from "./hubspot-import.js";
 
 export interface OutcomeSyncDeps {
@@ -35,6 +40,8 @@ export interface OutcomeSyncDeps {
   log: Pick<Logger, "info" | "warn">;
   adapterDeps?: Partial<Omit<AdapterDeps, "db" | "config">>;
   now?: () => Date;
+  /** Queue sending of a Creditex lead's new status signals. */
+  queuePartnerSignals?: (leadId: string) => Promise<unknown>;
 }
 
 /** Where the change checks for one HubSpot destination are up to. */
@@ -98,6 +105,7 @@ export async function runOutcomeSync(deps: OutcomeSyncDeps): Promise<OutcomeSync
 
   result.imported = await importHubSpotLeads(deps);
 
+  const creditexId = await creditexPlatformId(db, config);
   const destinations = await db
     .selectFrom("destinations")
     .selectAll()
@@ -127,6 +135,16 @@ export async function runOutcomeSync(deps: OutcomeSyncDeps): Promise<OutcomeSync
               sql<Date>`now() - make_interval(days => ${config.OUTCOME_SYNC_WINDOW_DAYS})`,
             ),
             eb("l.origin", "=", "hubspot_import"),
+            // Creditex: sold but not installed yet, however old.
+            ...(creditexId
+              ? [
+                  eb.and([
+                    eb("l.platform_id", "=", creditexId),
+                    eb("o.sold", "=", true),
+                    eb("o.installed_at", "is", null),
+                  ]),
+                ]
+              : []),
           ]),
         );
 
@@ -179,6 +197,8 @@ export async function runOutcomeSync(deps: OutcomeSyncDeps): Promise<OutcomeSync
         .select([
           "l.id as leadId",
           "l.received_at as receivedAt",
+          "l.platform_id as platformId",
+          "o.contacted_at as contactedAt",
           sql<string>`l.destination_ids->>'leadId'`.as("hubspotLeadId"),
           sql<string | null>`l.destination_ids->>'contactId'`.as("contactId"),
         ])
@@ -194,6 +214,7 @@ export async function runOutcomeSync(deps: OutcomeSyncDeps): Promise<OutcomeSync
           hubspotLeadId: l.hubspotLeadId,
           contactId: l.contactId,
           receivedAt: l.receivedAt,
+          wantContactedAt: l.platformId === creditexId && !l.contactedAt,
         }));
         const read = await reader.read(lookups);
         result.checked += leads.length;
@@ -220,6 +241,19 @@ export async function runOutcomeSync(deps: OutcomeSyncDeps): Promise<OutcomeSync
           );
           result.updated++;
           if (outcome.missing) result.missing++;
+        }
+        if (creditexId && leads.some((l) => l.platformId === creditexId)) {
+          // Outcomes are saved either way; a failure here is retried on the lead's next read.
+          await raiseCreditexSignals(
+            deps,
+            leads.filter((l) => l.platformId === creditexId).map((l) => l.leadId),
+            deps.now?.() ?? new Date(),
+          ).catch((err: unknown) =>
+            deps.log.warn(
+              { err: err instanceof Error ? err.message : err },
+              "could not queue Creditex signals",
+            ),
+          );
         }
       }
 
@@ -291,6 +325,8 @@ async function saveOutcome(
           disqualification_reason: o.disqualificationReason,
           calls_attempted: o.callsAttempted,
           calls_connected: o.callsConnected,
+          // Read only when asked for; kept once known.
+          contacted_at: o.callsConnected > 0 ? (o.contactedAt ?? prev?.contacted_at ?? null) : null,
         }),
   };
 
@@ -311,6 +347,7 @@ async function saveOutcome(
           proposal_status: d?.proposalStatus ?? null,
           lost: d?.lost ?? false,
           lost_reason: d?.lostReason ?? null,
+          lost_at: d?.lostAt ?? null,
           sold: d?.sold ?? false,
           sold_at: soldAt,
           approved_at: d?.approvedAt ?? null,

@@ -371,6 +371,7 @@ describe("sale value and deal choice", () => {
     proposalStatus: null,
     lost: false,
     lostReason: null,
+    lostAt: null,
     sold: false,
     soldAt: null,
     approvedAt: null,

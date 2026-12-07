@@ -492,8 +492,8 @@ describe("delivering a multi-product submission", () => {
       crediteX_ref_id: refA,
       signal: "LEAD_ACCEPTED",
       partner_status: "Lead created",
-      remarks: `Same enquiry as ${refB}: created as one lead in our CRM.`,
     });
+    expect(body).not.toHaveProperty("remarks");
     expect(body.signal_time).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+1[01]:00$/);
     // No personal data in what is sent.
     expect(JSON.stringify(signals.map((s) => s.payload))).not.toMatch(/Sam\b|Taylor|@|\+614/);
