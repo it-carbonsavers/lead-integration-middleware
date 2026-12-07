@@ -7,6 +7,7 @@
  *   GET  /leads/:ref           detail (masked) + timeline + attempts + submissions (view audited)
  *   POST /leads/:ref/reveal    full personal data (permission leads.pii_reveal, audited)
  *   POST /leads/:ref/retry     re-queue failed / dead_letter lead (permission leads.operate, audited)
+ *   POST /leads/:ref/signals/resend  send failed partner signals again (leads.operate, audited)
  *   GET  /submissions          inbound submissions incl. rejected ones
  */
 
@@ -14,9 +15,9 @@ import type { FastifyInstance } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { sql } from "kysely";
 import { z } from "zod";
-import { decrypt, problems } from "@lim/core";
+import { decrypt, PARTNER_SIGNAL_CODES, problems } from "@lim/core";
 import { decryptLeadPii, writeAudit } from "@lim/db";
-import { requeueLead, LeadOpError } from "../../services/lead-ops.js";
+import { requeueLead, resendFailedSignals, LeadOpError } from "../../services/lead-ops.js";
 import { submitLead } from "../../services/submit-lead.js";
 import { requirePermission, actorOf, type AdminContext } from "../auth.js";
 import {
@@ -321,6 +322,7 @@ export async function adminLeadRoutes(app: FastifyInstance, opts: AdminRouteOpti
         attempts,
         submissions,
         recordings,
+        signals,
       ] = await Promise.all([
         lead.agent_id
           ? db
@@ -394,6 +396,26 @@ export async function adminLeadRoutes(app: FastifyInstance, opts: AdminRouteOpti
             "created_at",
           ])
           .where("lead_id", "=", lead.id)
+          .orderBy("created_at")
+          .execute(),
+        // Status signals sent to the lead's partner (Creditex), in the order they are sent.
+        db
+          .selectFrom("partner_signals")
+          .select([
+            "id",
+            "signal",
+            "signal_time",
+            "payload",
+            "status",
+            "attempts",
+            "http_status",
+            "last_error",
+            "sent_at",
+            "created_at",
+          ])
+          .where("lead_id", "=", lead.id)
+          .orderBy("signal_time")
+          .orderBy(sql`array_position(${sql.val([...PARTNER_SIGNAL_CODES])}::text[], signal)`)
           .orderBy("created_at")
           .execute(),
       ]);
@@ -483,6 +505,7 @@ export async function adminLeadRoutes(app: FastifyInstance, opts: AdminRouteOpti
               })),
             }
           : null,
+        signals,
       };
       if (!isProviderUser(req.admin!))
         return { ...detail, possible_duplicate: detail.possible_duplicate_of !== null };
@@ -498,6 +521,7 @@ export async function adminLeadRoutes(app: FastifyInstance, opts: AdminRouteOpti
         possible_duplicate_of: null,
         duplicates_of_this: [],
         events: detail.events.map((e) => ({ ...e, detail: {} })),
+        signals: [],
         attempts: detail.attempts.map((a) => ({
           attempt_no: a.attempt_no,
           status: a.status,
@@ -554,6 +578,22 @@ export async function adminLeadRoutes(app: FastifyInstance, opts: AdminRouteOpti
         throw e;
       }
       return { ok: true, status: "queued" };
+    },
+  );
+
+  r.post(
+    "/leads/:ref/signals/resend",
+    { preHandler: requirePermission("leads.operate"), schema: { params: refParam } },
+    async (req) => {
+      await loadLead(req.params.ref, req.admin!);
+      if (isProviderUser(req.admin!)) throw problems.notFound();
+      try {
+        const resent = await resendFailedSignals(db, boss, req.params.ref, actorOf(req));
+        return { ok: true, resent };
+      } catch (e) {
+        if (e instanceof LeadOpError) throw problems.conflict(e.message);
+        throw e;
+      }
     },
   );
 

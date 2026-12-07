@@ -9,6 +9,7 @@ import {
   type Actor,
 } from "@lim/db";
 import type { PgBoss } from "@lim/jobs";
+import { QUEUES } from "@lim/core";
 import { buildApp } from "../src/app.js";
 import { hashPassword } from "../src/admin/auth.js";
 import { createTestDatabase, startTestBoss, type TestDatabase } from "../../../test/helpers.js";
@@ -347,6 +348,80 @@ describe("leads in the admin API", () => {
       .set({ status: "failed" })
       .where("lead_ref", "=", refs["formula"]!)
       .execute();
+  });
+
+  it("shows the signals sent to the lead source, and lets operators resend failed ones", async () => {
+    const lead = await t.db
+      .selectFrom("leads")
+      .select("id")
+      .where("lead_ref", "=", refs["alex"]!)
+      .executeTakeFirstOrThrow();
+    const row = (signal: "LEAD_ACCEPTED" | "CONTACTED", at: string, status: "sent" | "failed") => ({
+      lead_id: lead.id,
+      ref_id: "CX-1",
+      signal,
+      signal_time: new Date(at),
+      payload: JSON.stringify({ crediteX_ref_id: "CX-1", signal, partner_status: "New" }),
+      status,
+      attempts: status === "failed" ? 11 : 1,
+      http_status: status === "failed" ? 503 : 200,
+      last_error: status === "failed" ? "HTTP 503" : null,
+    });
+    await t.db
+      .insertInto("partner_signals")
+      .values([
+        row("CONTACTED", "2026-12-02T01:00:00Z", "failed"),
+        row("LEAD_ACCEPTED", "2026-12-01T01:00:00Z", "sent"),
+      ])
+      .execute();
+
+    const detail = (await admin.get(`/leads/${refs["alex"]}`)).json();
+    expect(
+      detail.signals.map((x: { signal: string; status: string }) => [x.signal, x.status]),
+    ).toEqual([
+      ["LEAD_ACCEPTED", "sent"],
+      ["CONTACTED", "failed"],
+    ]);
+    expect(detail.signals[1]).toMatchObject({
+      http_status: 503,
+      last_error: "HTTP 503",
+      payload: { partner_status: "New" },
+    });
+
+    const analyst = as((await loginAs("analyst@test.local")).cookie);
+    expect((await analyst.post(`/leads/${refs["alex"]}/signals/resend`)).statusCode).toBe(403);
+
+    const op = as((await loginAs("op@test.local")).cookie);
+    expect((await op.post(`/leads/${refs["alex"]}/signals/resend`)).json()).toEqual({
+      ok: true,
+      resent: 1,
+    });
+    const after = await t.db
+      .selectFrom("partner_signals")
+      .select(["signal", "status", "payload", "signal_time"])
+      .where("lead_id", "=", lead.id)
+      .orderBy("signal_time")
+      .execute();
+    expect(after.map((x) => x.status)).toEqual(["sent", "pending"]);
+    // Sent again as it was: same body and signal time.
+    expect(after[1]).toMatchObject({
+      payload: { signal: "CONTACTED" },
+      signal_time: new Date("2026-12-02T01:00:00Z"),
+    });
+    const jobs = await boss.findJobs<{ leadId: string }>(QUEUES.sendPartnerSignals.name);
+    expect(jobs.some((j) => j.data.leadId === lead.id)).toBe(true);
+    const audit = await t.db
+      .selectFrom("audit_log")
+      .select("detail")
+      .where("action", "=", "lead.signal_resend_requested")
+      .where("target_id", "=", refs["alex"]!)
+      .executeTakeFirstOrThrow();
+    expect(audit.detail).toMatchObject({ signals: ["CONTACTED"] });
+    const events = (await admin.get(`/leads/${refs["alex"]}`)).json().events;
+    expect(events.map((e: { type: string }) => e.type)).toContain("signal_resend_requested");
+
+    // Nothing failed any more.
+    expect((await op.post(`/leads/${refs["alex"]}/signals/resend`)).statusCode).toBe(409);
   });
 
   it("exports CSV (masked, formula-safe) and audits it", async () => {
@@ -711,6 +786,7 @@ describe("lead-provider portal logins", () => {
       destination: null,
       destination_ids: {},
       last_error_code: null,
+      signals: [],
     });
     expect(res.body).not.toContain(refs["alex"]!);
     expect(res.body).not.toContain("hubspot_400");
@@ -724,6 +800,7 @@ describe("lead-provider portal logins", () => {
   it("cannot reveal, retry, manage or read the audit log", async () => {
     expect((await providerB.post(`/leads/${refB}/reveal`)).statusCode).toBe(403);
     expect((await providerB.post(`/leads/${refB}/retry`)).statusCode).toBe(403);
+    expect((await providerB.post(`/leads/${refB}/signals/resend`)).statusCode).toBe(403);
     for (const path of [
       "/platforms",
       "/agents",
