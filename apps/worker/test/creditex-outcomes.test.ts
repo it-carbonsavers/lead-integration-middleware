@@ -442,7 +442,7 @@ describe("Creditex signals from the outcome sync", () => {
       fake.leads.set(id, { hs_pipeline_stage: "qualified-stage-id" });
       fake.deals.set(`9${id}`, {
         pipeline: "p-assess",
-        dealstage: "a-2",
+        dealstage: "a-done",
         createdate: new Date().toISOString(),
         sale_date: "2025-12-01",
         installation_date: "2026-11-30",

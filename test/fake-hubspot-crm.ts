@@ -50,6 +50,8 @@ export class FakeHubSpotCrm {
       stages: [
         { id: "a-1", label: "To Be Assessed" },
         { id: "a-2", label: "Awaiting Photos" },
+        { id: "a-done", label: "Installation Completed" },
+        { id: "a-paid", label: "Customer Payment" },
         { id: "a-x", label: "Customer Cancelled❌❌" },
       ],
     },

@@ -89,7 +89,7 @@ describe("HubSpot outcome reader", () => {
     }
   });
 
-  it("uses sale_date, approval_date and installation_date from the deal", async () => {
+  it("uses sale_date and approval_date from the deal", async () => {
     const fake = setup();
     // In a sold pipeline: sale_date wins over the pipeline entry date.
     fake.deals.set("600", {
@@ -119,9 +119,63 @@ describe("HubSpot outcome reader", () => {
     expect(a!.deal).toMatchObject({ sold: true });
     expect(a!.deal!.soldAt?.toISOString()).toBe("2026-11-08T00:00:00.000Z");
     expect(a!.deal!.approvedAt?.toISOString()).toBe("2026-11-15T00:00:00.000Z");
-    expect(a!.deal!.installedAt?.toISOString()).toBe("2026-11-30T00:00:00.000Z");
+    // Its installation date is only a booking: the deal has not reached the completed stage.
+    expect(a!.deal!.installedAt).toBeNull();
     expect(b!.deal).toMatchObject({ sold: true, lost: false, installedAt: null });
     expect(b!.deal!.soldAt?.toISOString()).toBe("2026-11-09T00:00:00.000Z");
+  });
+
+  it("counts a deal installed only at or past its installation-completed stage", async () => {
+    const fake = setup();
+    const deal = (stage: string, extra: Record<string, string> = {}) => ({
+      pipeline: "p-assess",
+      dealstage: stage,
+      createdate: "2026-11-02T00:00:00Z",
+      ...extra,
+    });
+    for (const id of ["12", "13", "14"]) fake.leads.set(id, { ...fake.leads.get("10")! });
+    // Booked: the installation date is set but the job is not done yet.
+    fake.deals.set("610", deal("a-2", { hw_installation_date: "2026-11-28" }));
+    // Done: the hot water installation date gives the date.
+    fake.deals.set("611", deal("a-done", { hw_installation_date: "2026-11-28" }));
+    // A later stage, with the HVAC date.
+    fake.deals.set("612", deal("a-paid", { hvac_installation_date: "2026-11-29" }));
+    // Done, but the date is in the future: when the deal reached the completed stage instead.
+    fake.deals.set(
+      "613",
+      deal("a-done", {
+        installation_date: "2999-01-01",
+        "hs_v2_date_entered_a-done": "2026-11-30T03:00:00Z",
+      }),
+    );
+    // Cancelled after the install stage: not installed.
+    fake.deals.set("614", deal("a-x", { installation_date: "2026-11-28" }));
+    for (const [lead, d] of [
+      ["10", "610"],
+      ["11", "611"],
+      ["12", "612"],
+      ["13", "613"],
+      ["14", "614"],
+    ] as const)
+      fake.leadDeals.set(lead, [d]);
+
+    const { outcomes } = await reader(fake).read(
+      ["10", "11", "12", "13", "14"].map((id) => ({
+        hubspotLeadId: id,
+        contactId: null,
+        receivedAt: received,
+      })),
+    );
+    const installed = outcomes.map((o) => o.deal!.installedAt?.toISOString() ?? null);
+    expect(installed).toEqual([
+      null,
+      "2026-11-28T00:00:00.000Z",
+      "2026-11-29T00:00:00.000Z",
+      "2026-11-30T03:00:00.000Z",
+      null,
+    ]);
+    expect(outcomes[0]!.deal).toMatchObject({ sold: true });
+    expect(outcomes[4]!.deal).toMatchObject({ sold: false, lost: true });
   });
 
   it("does not count a deal that fell through as sold, even in a sold pipeline", async () => {

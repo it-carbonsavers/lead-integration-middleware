@@ -197,6 +197,8 @@ describe("runOutcomeSync", () => {
     fake.deals.set("500", {
       ...fake.deals.get("500")!,
       hs_lastmodifieddate: new Date(Date.now() + 1000).toISOString(),
+      pipeline: "p-assess",
+      dealstage: "a-done",
       sale_date: "2026-11-08",
       approval_date: "2026-11-15",
       installation_date: "2026-11-30",
