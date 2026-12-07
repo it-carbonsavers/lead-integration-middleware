@@ -67,6 +67,17 @@ interface LeadDetail {
   }[];
   recordings: { id: string; original_filename: string; status: string; created_at: string }[];
   consent_workflow: WorkflowStep[];
+  submission: {
+    key: string;
+    leads: {
+      lead_ref: string;
+      external_lead_id: string;
+      product_interest: string | null;
+      status: string;
+      current: boolean;
+      same_crm_lead: boolean;
+    }[];
+  } | null;
 }
 
 interface Revealed {
@@ -79,6 +90,8 @@ interface Revealed {
 const EVENT_LABEL: Record<string, string> = {
   received: "Lead received from source",
   possible_duplicate: "Flagged as a possible duplicate",
+  grouped: "Waiting to be sent with the rest of its submission",
+  late_in_group: "Arrived after its submission was sent: sent on its own",
   delivery_started: "Delivery to CRM started",
   delivered: "Delivered to CRM",
   delivery_retry_scheduled: "Delivery failed, retry scheduled",
@@ -400,6 +413,8 @@ export default function LeadDetailPage() {
             />
           </Card>
 
+          {d.submission && <SubmissionCard submission={d.submission} />}
+
           {!isProvider(me) && Object.keys(d.destination_ids).length > 0 && (
             <div className="rounded-2xl border border-slate-200 bg-white shadow-sm">
               <button
@@ -430,5 +445,48 @@ export default function LeadDetailPage() {
         </div>
       </div>
     </>
+  );
+}
+
+/** Leads from one multi-product form submission: sent to the CRM together, as one lead. */
+function SubmissionCard({ submission }: { submission: NonNullable<LeadDetail["submission"]> }) {
+  const { leads } = submission;
+  const sentTogether = leads.every((l) => l.same_crm_lead);
+  const anySent = leads.some((l) => l.status === "delivered");
+  const separately = (l: (typeof leads)[number]) =>
+    anySent && l.status === "delivered" && !l.same_crm_lead;
+  return (
+    <Card title="Same submission" description={`Submission ${submission.key}`}>
+      <p className="mb-3 text-sm text-slate-600">
+        {sentTogether
+          ? "Sent to HubSpot as one lead, with all the products below."
+          : anySent
+            ? "Sent to HubSpot together as one lead, except any marked as sent separately."
+            : "These leads go to HubSpot together, as one lead."}
+      </p>
+      <ul className="divide-y divide-slate-100">
+        {leads.map((l) => (
+          <li
+            key={l.lead_ref}
+            className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-sm"
+          >
+            <span className="min-w-0">
+              {l.current ? (
+                <span className="font-medium text-slate-900">{l.external_lead_id} (this lead)</span>
+              ) : (
+                <Link className="font-medium hover:underline" href={`/leads/${l.lead_ref}`}>
+                  {l.external_lead_id}
+                </Link>
+              )}
+              <span className="text-slate-500"> · {l.product_interest ?? "—"}</span>
+            </span>
+            <span className="flex items-center gap-2">
+              {separately(l) && <StatusPill label="Sent separately" tone="amber" />}
+              <StatusPill status={l.status} />
+            </span>
+          </li>
+        ))}
+      </ul>
+    </Card>
   );
 }

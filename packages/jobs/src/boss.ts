@@ -72,6 +72,11 @@ export async function enqueueDelivery(
   boss: PgBoss,
   trx: Transaction<never> | Transaction<any>, // eslint-disable-line @typescript-eslint/no-explicit-any
   job: DeliverLeadJob,
+  /** Seconds to wait before the first attempt (default: at once). */
+  startAfter?: number,
 ): Promise<string | null> {
-  return boss.send(QUEUES.deliverLead.name, job, { db: fromKysely(trx) });
+  return boss.send(QUEUES.deliverLead.name, job, {
+    db: fromKysely(trx),
+    ...(startAfter ? { startAfter } : {}),
+  });
 }

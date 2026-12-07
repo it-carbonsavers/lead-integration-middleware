@@ -69,7 +69,13 @@ export async function buildApp({
   const openApi = buildOpenApiDocument();
   app.get("/openapi.json", async () => openApi);
   await app.register(v1Routes, { prefix: "/v1", db, config, boss, limiters });
-  await app.register(creditexRoutes, { prefix: "/partners/creditex", db, config, limiters });
+  await app.register(creditexRoutes, {
+    prefix: "/partners/creditex",
+    db,
+    config,
+    boss,
+    limiters,
+  });
   await app.register(adminRoutes, {
     prefix: "/admin/v1",
     db,

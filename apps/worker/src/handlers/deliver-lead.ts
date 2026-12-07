@@ -8,6 +8,10 @@
  *
  * A lead is "claimed" atomically before delivery, so two jobs for the same lead can never deliver
  * it at the same time. Destination ids are saved after each step so a retry resumes, not duplicates.
+ *
+ * Grouped leads (one form submission, several products): the group's first lead carries the job.
+ * The members still waiting ("received") when it is claimed are sent with it as one CRM lead, with
+ * all their products, and are marked delivered with the same destination ids.
  */
 
 import { sql, type Kysely } from "kysely";
@@ -15,8 +19,10 @@ import type { Logger } from "pino";
 import type { Env } from "@lim/config";
 import { DestinationError, QUEUES, type DestinationAdapter } from "@lim/core";
 import {
+  lockLeadGroup,
   resolveDestinationForPlatform,
   toCanonicalLead,
+  waitingGroupMembers,
   type Database,
   type Destination,
   type Lead,
@@ -54,29 +60,42 @@ export async function deliverLead(deps: DeliverDeps, job: DeliverJob): Promise<D
     blindIndexKey: config.APP_BLIND_INDEX_KEY,
   };
 
-  const lead = await db
-    .updateTable("leads")
-    .set({
-      status: "delivering",
-      status_changed_at: sql`now()`,
-      attempt_count: sql`attempt_count + 1`,
-    })
+  const target = await db
+    .selectFrom("leads")
+    .select(["platform_id", "group_key"])
     .where("id", "=", job.data.leadId)
-    .where((eb) =>
-      eb.or([
-        eb("status", "in", ["queued", "retry_scheduled"]),
-        eb.and([
-          eb("status", "=", "delivering"),
-          eb(
-            "status_changed_at",
-            "<",
-            sql<Date>`now() - make_interval(secs => ${STALE_DELIVERY_SECONDS})`,
-          ),
-        ]),
-      ]),
-    )
-    .returningAll()
     .executeTakeFirst();
+  const { lead, members } = await db.transaction().execute(async (trx) => {
+    // Same lock as intake: no lead joins the group while its members are being picked.
+    if (target?.group_key) await lockLeadGroup(trx, target.platform_id, target.group_key);
+    const claimed = await trx
+      .updateTable("leads")
+      .set({
+        status: "delivering",
+        status_changed_at: sql`now()`,
+        attempt_count: sql`attempt_count + 1`,
+      })
+      .where("id", "=", job.data.leadId)
+      .where((eb) =>
+        eb.or([
+          eb("status", "in", ["queued", "retry_scheduled"]),
+          eb.and([
+            eb("status", "=", "delivering"),
+            eb(
+              "status_changed_at",
+              "<",
+              sql<Date>`now() - make_interval(secs => ${STALE_DELIVERY_SECONDS})`,
+            ),
+          ]),
+        ]),
+      )
+      .returningAll()
+      .executeTakeFirst();
+    const members = claimed?.group_key
+      ? await waitingGroupMembers(trx, claimed.platform_id, claimed.group_key)
+      : [];
+    return { lead: claimed, members };
+  });
 
   if (!lead) {
     const current = await db
@@ -145,6 +164,12 @@ export async function deliverLead(deps: DeliverDeps, job: DeliverJob): Promise<D
       ? deps.adapterFor(destination)
       : createAdapter(destination, { db, config, ...deps.adapterDeps });
     const canonical = await buildCanonical(db, lead, keys, deps.config.REPORT_TIMEZONE);
+    if (members.length) {
+      canonical.productInterest = mergeProducts([
+        lead.product_interest,
+        ...members.map((m) => m.product_interest),
+      ]);
+    }
     const existing = Object.fromEntries(
       Object.entries(lead.destination_ids ?? {}).filter(([, v]) => typeof v === "string"),
     ) as Record<string, string>;
@@ -185,17 +210,49 @@ export async function deliverLead(deps: DeliverDeps, job: DeliverJob): Promise<D
         destination_type: destination.type,
         steps: result.steps,
         attempt: lead.attempt_count,
+        ...(members.length ? { delivered_with: members.map((m) => m.lead_ref) } : {}),
       });
+      if (members.length) {
+        await trx
+          .updateTable("leads")
+          .set({
+            status: "delivered",
+            status_changed_at: sql`now()`,
+            delivered_at: sql`now()`,
+            destination_id: destination.id,
+            destination_ids: sql`destination_ids || ${JSON.stringify(result.externalIds)}::jsonb`,
+          })
+          .where(
+            "id",
+            "in",
+            members.map((m) => m.id),
+          )
+          .where("status", "=", "received")
+          .execute();
+        for (const m of members) {
+          await event(trx, m.id, "delivered", "received", "delivered", {
+            destination_type: destination.type,
+            delivered_with: lead.lead_ref,
+          });
+        }
+      }
     });
     log.info(
-      { leadRef: lead.lead_ref, destination: destination.type, steps: result.steps },
+      {
+        leadRef: lead.lead_ref,
+        destination: destination.type,
+        steps: result.steps,
+        ...(members.length ? { with: members.map((m) => m.lead_ref) } : {}),
+      },
       "lead delivered",
     );
     if (adapter.refreshLead && deps.scheduleRefresh) {
       // Delivered either way; a failure here only means the fields are not written again.
-      await deps.scheduleRefresh(lead.id).catch((err: unknown) =>
-        log.warn({ err, leadRef: lead.lead_ref }, "could not schedule lead refresh"),
-      );
+      await deps
+        .scheduleRefresh(lead.id)
+        .catch((err: unknown) =>
+          log.warn({ err, leadRef: lead.lead_ref }, "could not schedule lead refresh"),
+        );
     }
     return "delivered";
   } catch (err) {
@@ -252,6 +309,12 @@ export async function deliverLead(deps: DeliverDeps, job: DeliverJob): Promise<D
     if (nextStatus === "failed") return "failed";
     throw de;
   }
+}
+
+/** The distinct products of a group, in arrival order, as one multi-value field ("A;B"). */
+export function mergeProducts(products: (string | null)[]): string | null {
+  const unique = [...new Set(products.filter((p): p is string => Boolean(p)))];
+  return unique.length ? unique.join(";") : null;
 }
 
 export async function buildCanonical(

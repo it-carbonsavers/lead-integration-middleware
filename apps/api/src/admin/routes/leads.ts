@@ -397,6 +397,20 @@ export async function adminLeadRoutes(app: FastifyInstance, opts: AdminRouteOpti
           .orderBy("created_at")
           .execute(),
       ]);
+      // Leads from the same form submission (Creditex multi-product), this one included.
+      const group = lead.group_key
+        ? await db
+            .selectFrom("leads")
+            .select(["id", "lead_ref", "external_lead_id", "product_interest", "status"])
+            .select(sql<string | null>`destination_ids->>'leadId'`.as("crm_lead_id"))
+            .where("platform_id", "=", lead.platform_id)
+            .where("group_key", "=", lead.group_key)
+            .orderBy("received_at")
+            .orderBy("id")
+            .execute()
+        : [];
+      // The submission's CRM lead is the one its first lead was delivered as.
+      const crmLeadId = group[0]?.crm_lead_id ?? null;
       await writeAudit(db, {
         actorType: "admin",
         actorId: req.admin!.id,
@@ -455,6 +469,20 @@ export async function adminLeadRoutes(app: FastifyInstance, opts: AdminRouteOpti
         submissions,
         recordings,
         consent_workflow: await workflowFacts(db, lead.id),
+        /** Leads from the same form submission; same_crm_lead: in the first lead's CRM lead. */
+        submission: lead.group_key
+          ? {
+              key: lead.group_key,
+              leads: group.map((g) => ({
+                lead_ref: g.lead_ref,
+                external_lead_id: g.external_lead_id,
+                product_interest: g.product_interest,
+                status: g.status,
+                current: g.id === lead.id,
+                same_crm_lead: crmLeadId !== null && g.crm_lead_id === crmLeadId,
+              })),
+            }
+          : null,
       };
       if (!isProviderUser(req.admin!))
         return { ...detail, possible_duplicate: detail.possible_duplicate_of !== null };

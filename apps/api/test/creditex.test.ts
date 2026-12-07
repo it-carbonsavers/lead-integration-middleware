@@ -1,13 +1,23 @@
 /**
- * Creditex lead webhook: single and multi-product leads, resends, duplicates and rejections.
+ * Creditex lead webhook: single and multi-product leads, resends, duplicates and rejections, and
+ * delivery of a multi-product submission as one CRM lead.
  */
 
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, LightMyRequestResponse } from "fastify";
+import pino from "pino";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { QUEUES } from "@lim/core";
-import { createOrganisation, createPlatform, issueApiCredential, type Actor } from "@lim/db";
+import { decrypt, DestinationError, QUEUES } from "@lim/core";
+import {
+  createDestination,
+  createOrganisation,
+  createPlatform,
+  issueApiCredential,
+  type Actor,
+} from "@lim/db";
 import type { PgBoss } from "@lim/jobs";
 import { buildApp } from "../src/app.js";
+import { hashPassword } from "../src/admin/auth.js";
+import { deliverLead } from "../../worker/src/handlers/deliver-lead.js";
 import { createTestDatabase, startTestBoss, type TestDatabase } from "../../../test/helpers.js";
 
 const actor: Actor = { type: "system", label: "test" };
@@ -16,7 +26,9 @@ let app: FastifyInstance;
 let boss: PgBoss;
 let providerKey: string;
 let creditexId: string;
+let staffCookie: string;
 let seq = 0;
+const log = pino({ level: "silent" });
 
 /** A sample Creditex lead, with its own Ref ID and phone per call. */
 const creditexLead = (over: Record<string, unknown> = {}) => {
@@ -69,8 +81,56 @@ const submissionsFor = (ref: string) =>
     .orderBy("received_at")
     .execute();
 
+/** A two-product submission: same customer, own Ref IDs, shared Submission_ID. */
+const submission = (products: string[]) => {
+  const leads = products.map((p) => creditexLead({ Products_Selected: [p] }));
+  const key = leads[0]!.CrediteX_Ref_ID;
+  return leads.map((l) => ({
+    ...l,
+    Email: leads[0]!.Email,
+    Phone: leads[0]!.Phone,
+    Submission_ID: key,
+  }));
+};
+
+const deliveryJobs = async (leadId: string) =>
+  (await boss.findJobs<{ leadId: string }>(QUEUES.deliverLead.name)).filter(
+    (j) => j.data.leadId === leadId,
+  );
+
+const deliver = async (ref: string, retryCount = 0, adapterFails = false) =>
+  deliverLead(
+    {
+      db: t.db,
+      config: t.config,
+      log,
+      ...(adapterFails
+        ? {
+            adapterFor: () => ({
+              type: "mock",
+              healthCheck: async () => ({ ok: true, detail: "test" }),
+              deliver: async () => {
+                throw new DestinationError("retryable", "mock_unavailable", "Simulated outage");
+              },
+            }),
+          }
+        : {}),
+    },
+    { id: `job-${ref}-${retryCount}`, retryCount, data: { leadId: (await leadRow(ref)).id } },
+  );
+
+const staffGet = (url: string) =>
+  app.inject({ method: "GET", url: `/admin/v1${url}`, headers: { cookie: staffCookie } });
+
+const cookieOf = (res: LightMyRequestResponse) => {
+  const c = res.cookies.find((x) => x.name === "lim_admin_session");
+  return c ? `lim_admin_session=${c.value}` : "";
+};
+
 beforeAll(async () => {
-  t = await createTestDatabase({ config: { RATE_LIMIT_IP_PER_MIN: "1000" } });
+  t = await createTestDatabase({
+    config: { RATE_LIMIT_IP_PER_MIN: "1000", ADMIN_LOGIN_RATE_PER_MIN: "1000" },
+  });
   boss = await startTestBoss(t);
   app = await buildApp({ config: t.config, db: t.db, boss, logger: false });
   await app.ready();
@@ -88,6 +148,37 @@ beforeAll(async () => {
   );
   providerKey = (await issueApiCredential(t.db, { platformId: provider.id, envTag: "test" }, actor))
     .token;
+  await createDestination(
+    t.db,
+    { type: "mock", name: "Mock", isDefault: true, config: {}, credentialRef: "NONE_REQUIRED" },
+    actor,
+  );
+
+  const password = "correct horse battery staple";
+  const user = await t.db
+    .insertInto("admin_users")
+    .values({
+      email: "staff@test.local",
+      name: "Staff",
+      auth_provider: "local",
+      password_hash: await hashPassword(password),
+      status: "active",
+      organisation_id: null,
+    })
+    .returning("id")
+    .executeTakeFirstOrThrow();
+  await t.db
+    .insertInto("admin_user_roles")
+    .values({ user_id: user.id, role_code: "super_admin" })
+    .execute();
+  const login = await app.inject({
+    method: "POST",
+    url: "/admin/v1/auth/login",
+    headers: { "x-lim-admin": "1" },
+    payload: { email: "staff@test.local", password },
+  });
+  expect(login.statusCode).toBe(200);
+  staffCookie = cookieOf(login);
 });
 
 afterAll(async () => {
@@ -103,7 +194,7 @@ describe("POST /partners/creditex/leads", () => {
     expect(res.statusCode).toBe(200);
     expect(res.json()).toMatchObject({
       external_lead_id: lead.CrediteX_Ref_ID,
-      status: "received",
+      status: "queued",
       duplicate: false,
       possible_duplicate: false,
     });
@@ -111,7 +202,7 @@ describe("POST /partners/creditex/leads", () => {
     const row = await leadRow(lead.CrediteX_Ref_ID);
     expect(row).toMatchObject({
       lead_ref: res.json().lead_ref,
-      status: "received",
+      status: "queued",
       group_key: null,
       agent_id: null,
       first_name: "Sam",
@@ -134,26 +225,20 @@ describe("POST /partners/creditex/leads", () => {
       .select(["type", "to_status"])
       .where("lead_id", "=", row.id)
       .execute();
-    expect(events).toEqual([{ type: "received", to_status: "received" }]);
+    expect(events).toEqual([{ type: "received", to_status: "queued" }]);
     expect(await submissionsFor(lead.CrediteX_Ref_ID)).toMatchObject([
       { outcome: "accepted", http_status: 200 },
     ]);
 
-    // Delivery waits for the merge step: no delivery job is booked.
-    const jobs = await boss.findJobs<{ leadId: string }>(QUEUES.deliverLead.name);
-    expect(jobs.some((j) => j.data.leadId === row.id)).toBe(false);
+    // No Submission_ID: nothing to wait for, so delivery is booked to start at once.
+    const jobs = await deliveryJobs(row.id);
+    expect(jobs).toHaveLength(1);
+    expect(new Date(jobs[0]!.startAfter).getTime()).toBeLessThan(Date.now() + 5_000);
   });
 
   it("stores a two-product submission as two leads with one group key, not duplicates", async () => {
-    const heatpump = creditexLead({ Products_Selected: ["Heatpump"] });
-    const submission = heatpump.CrediteX_Ref_ID;
-    const battery = {
-      ...creditexLead({ Products_Selected: ["Battery"] }),
-      Email: heatpump.Email,
-      Phone: heatpump.Phone,
-    };
-    heatpump.Submission_ID = submission;
-    battery.Submission_ID = submission;
+    const [heatpump, battery] = submission(["Heatpump", "Battery"]);
+    const key = heatpump!.Submission_ID;
 
     const first = await post(heatpump);
     const second = await post(battery);
@@ -161,14 +246,29 @@ describe("POST /partners/creditex/leads", () => {
     expect(second.json().possible_duplicate).toBe(false);
 
     const rows = await Promise.all([
-      leadRow(heatpump.CrediteX_Ref_ID),
-      leadRow(battery.CrediteX_Ref_ID),
+      leadRow(heatpump!.CrediteX_Ref_ID),
+      leadRow(battery!.CrediteX_Ref_ID),
     ]);
-    expect(rows.map((r) => [r.product_interest, r.group_key, r.possible_duplicate_of])).toEqual([
-      ["Heatpump", submission, null],
-      ["Battery", submission, null],
+    expect(
+      rows.map((r) => [r.product_interest, r.group_key, r.status, r.possible_duplicate_of]),
+    ).toEqual([
+      ["Heatpump", key, "queued", null],
+      ["Battery", key, "received", null],
     ]);
-    expect(rows[0]!.lead_ref).not.toBe(rows[1]!.lead_ref);
+
+    // Only the first lead carries a job, which waits for the rest of the submission.
+    const jobs = await deliveryJobs(rows[0]!.id);
+    expect(jobs).toHaveLength(1);
+    expect(new Date(jobs[0]!.startAfter).getTime()).toBeGreaterThan(Date.now() + 30_000);
+    expect(await deliveryJobs(rows[1]!.id)).toHaveLength(0);
+    const events = await t.db
+      .selectFrom("lead_events")
+      .select(["type", "detail"])
+      .where("lead_id", "=", rows[1]!.id)
+      .orderBy("id")
+      .execute();
+    expect(events.map((e) => e.type)).toEqual(["received", "grouped"]);
+    expect(events[1]!.detail).toMatchObject({ with_lead_ref: rows[0]!.lead_ref });
   });
 
   it("answers a resent Ref ID with 200 and changes nothing", async () => {
@@ -327,5 +427,148 @@ describe("POST /partners/creditex/leads", () => {
       payload: form({ lead: "{}" }),
     });
     expect(res.statusCode).toBe(415);
+  });
+});
+
+describe("delivering a multi-product submission", () => {
+  it("sends the submission as one CRM lead with all its products", async () => {
+    const leads = submission(["Heatpump", "Battery"]);
+    for (const l of leads) await post(l);
+    const [first, second] = await Promise.all(leads.map((l) => leadRow(l.CrediteX_Ref_ID)));
+
+    expect(await deliver(leads[0]!.CrediteX_Ref_ID)).toBe("delivered");
+
+    const [a, b] = await Promise.all(leads.map((l) => leadRow(l.CrediteX_Ref_ID)));
+    expect([a!.status, b!.status]).toEqual(["delivered", "delivered"]);
+    expect(b!.destination_ids).toEqual(a!.destination_ids);
+    expect(a!.destination_ids["leadId"]).toBe(`mock-lead-${first!.lead_ref}`);
+
+    // One CRM lead, named after the first lead, with both products.
+    const records = await t.db
+      .selectFrom("mock_destination_records")
+      .select(["lead_ref", "payload_enc"])
+      .where("lead_ref", "in", [first!.lead_ref, second!.lead_ref])
+      .execute();
+    expect(records.map((r) => r.lead_ref)).toEqual([first!.lead_ref]);
+    const payload = JSON.parse(decrypt(records[0]!.payload_enc, t.config.APP_ENCRYPTION_KEY));
+    expect(payload.lead.properties).toMatchObject({
+      lim_lead_ref: first!.lead_ref,
+      lim_product_interest: "Heatpump;Battery",
+      lead_company: "Creditex",
+    });
+
+    const memberEvents = await t.db
+      .selectFrom("lead_events")
+      .select(["type", "detail"])
+      .where("lead_id", "=", second!.id)
+      .orderBy("id")
+      .execute();
+    expect(memberEvents.map((e) => e.type)).toEqual(["received", "grouped", "delivered"]);
+    expect(memberEvents[2]!.detail).toMatchObject({ delivered_with: first!.lead_ref });
+  });
+
+  it("adds a lead that arrives while the submission waits for a retry", async () => {
+    const [heatpump, battery, solar] = submission(["Heatpump", "Battery", "Solar"]);
+    await post(heatpump);
+    await post(battery);
+    await expect(deliver(heatpump!.CrediteX_Ref_ID, 0, true)).rejects.toThrow("Simulated outage");
+    expect((await leadRow(heatpump!.CrediteX_Ref_ID)).status).toBe("retry_scheduled");
+    expect((await leadRow(battery!.CrediteX_Ref_ID)).status).toBe("received");
+
+    // Not yet in the CRM: the third product still joins the submission.
+    await post(solar);
+    expect((await leadRow(solar!.CrediteX_Ref_ID)).status).toBe("received");
+
+    expect(await deliver(heatpump!.CrediteX_Ref_ID, 1)).toBe("delivered");
+    const rows = await Promise.all(
+      [heatpump, battery, solar].map((l) => leadRow(l!.CrediteX_Ref_ID)),
+    );
+    expect(rows.map((r) => r.status)).toEqual(["delivered", "delivered", "delivered"]);
+    const rec = await t.db
+      .selectFrom("mock_destination_records")
+      .select("payload_enc")
+      .where("lead_ref", "=", rows[0]!.lead_ref)
+      .executeTakeFirstOrThrow();
+    expect(
+      JSON.parse(decrypt(rec.payload_enc, t.config.APP_ENCRYPTION_KEY)).lead.properties
+        .lim_product_interest,
+    ).toBe("Heatpump;Battery;Solar");
+  });
+
+  it("sends a lead on its own, and tells staff, when its submission was already delivered", async () => {
+    const [heatpump, battery] = submission(["Heatpump", "Battery"]);
+    await post(heatpump);
+    await deliver(heatpump!.CrediteX_Ref_ID);
+
+    const res = await post(battery);
+    expect(res.statusCode).toBe(200);
+    const late = await leadRow(battery!.CrediteX_Ref_ID);
+    expect(late.status).toBe("queued");
+    const jobs = await deliveryJobs(late.id);
+    expect(jobs).toHaveLength(1);
+    expect(new Date(jobs[0]!.startAfter).getTime()).toBeLessThan(Date.now() + 5_000);
+    const events = await t.db
+      .selectFrom("lead_events")
+      .select("type")
+      .where("lead_id", "=", late.id)
+      .orderBy("id")
+      .execute();
+    expect(events.map((e) => e.type)).toEqual(["received", "late_in_group"]);
+
+    // The notification is raised after the response; give it a moment.
+    let logged;
+    for (let i = 0; i < 20 && !logged; i++) {
+      logged = await t.db
+        .selectFrom("notification_log")
+        .select("event")
+        .where("dedupe_key", "=", `lead.late_in_group:${late.lead_ref}`)
+        .executeTakeFirst();
+      if (!logged) await new Promise((r) => setTimeout(r, 100));
+    }
+    expect(logged).toMatchObject({ event: "lead.late_in_group" });
+
+    expect(await deliver(battery!.CrediteX_Ref_ID)).toBe("delivered");
+    const first = await leadRow(heatpump!.CrediteX_Ref_ID);
+    expect((await leadRow(battery!.CrediteX_Ref_ID)).destination_ids["leadId"]).not.toBe(
+      first.destination_ids["leadId"],
+    );
+  });
+
+  it("lists the submission's leads on the admin lead page", async () => {
+    const [heatpump, battery, solar] = submission(["Heatpump", "Battery", "Solar"]);
+    await post(heatpump);
+    await post(battery);
+    await deliver(heatpump!.CrediteX_Ref_ID);
+    await post(solar); // late: sent on its own
+    await deliver(solar!.CrediteX_Ref_ID);
+
+    const ref = (await leadRow(battery!.CrediteX_Ref_ID)).lead_ref;
+    const res = await staffGet(`/leads/${ref}`);
+    expect(res.statusCode).toBe(200);
+    expect(res.json().submission).toEqual({
+      key: heatpump!.Submission_ID,
+      leads: [
+        expect.objectContaining({
+          external_lead_id: heatpump!.CrediteX_Ref_ID,
+          product_interest: "Heatpump",
+          status: "delivered",
+          current: false,
+          same_crm_lead: true,
+        }),
+        expect.objectContaining({
+          external_lead_id: battery!.CrediteX_Ref_ID,
+          current: true,
+          same_crm_lead: true,
+        }),
+        expect.objectContaining({
+          external_lead_id: solar!.CrediteX_Ref_ID,
+          status: "delivered",
+          same_crm_lead: false,
+        }),
+      ],
+    });
+
+    const single = await post(creditexLead());
+    expect((await staffGet(`/leads/${single.json().lead_ref}`)).json().submission).toBeNull();
   });
 });

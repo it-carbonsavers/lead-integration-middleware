@@ -109,6 +109,14 @@ export const NOTIFICATION_EVENTS: NotificationEvent[] = [
     defaultRoles: OPS_ROLES,
   },
   {
+    key: "lead.late_in_group",
+    label: "Multi-product lead sent on its own",
+    description:
+      "A Creditex lead arrived after the rest of its submission was sent to HubSpot, so it became a separate lead.",
+    group: "Lead delivery",
+    defaultRoles: OPS_ROLES,
+  },
+  {
     key: "delivery.destination_down",
     label: "HubSpot delivery failing",
     description:
@@ -237,6 +245,7 @@ const SEVERITY: Record<string, Severity> = {
   "account.locked": "warning",
   "delivery.failed": "urgent",
   "delivery.destination_down": "urgent",
+  "lead.late_in_group": "warning",
   "sync.failed": "warning",
   "worker.down": "urgent",
   "recording.unmatched": "warning",

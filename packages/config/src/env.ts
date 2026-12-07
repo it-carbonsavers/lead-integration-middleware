@@ -85,6 +85,8 @@ export const envSchema = z
     DUPLICATE_WINDOW_DAYS: intFromEnv(30, 1, 3_650),
     /** Code of the lead source that Creditex webhook leads (POST /partners/creditex/leads) belong to. */
     CREDITEX_PLATFORM_CODE: z.string().min(1).default("CREDITEX"),
+    /** Seconds the first lead of a multi-product Creditex submission waits for the others. */
+    CREDITEX_GROUP_WAIT_SECONDS: intFromEnv(60, 0, 3_600),
     /** Lead personal data is kept this long, then deleted or anonymised (retention job: later phase). */
     LEAD_RETENTION_DAYS: intFromEnv(730, 1, 3_650),
     /** Delivery retries after the first failed attempt before a lead is dead-lettered. */

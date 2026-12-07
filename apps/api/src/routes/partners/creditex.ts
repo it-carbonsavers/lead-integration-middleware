@@ -6,21 +6,28 @@
  * auth header yet; the source's allowed IP ranges apply when it has any.
  *
  * Answers 200 once the lead is stored. Creditex resends failed leads by hand, so a repeated
- * CrediteX_Ref_ID answers 200 again and changes nothing. Leads are stored as "received": they are
- * delivered later, together with the other leads of their form submission.
+ * CrediteX_Ref_ID answers 200 again and changes nothing.
+ *
+ * A lead without a Submission_ID is delivered at once. The first lead of a submission waits
+ * CREDITEX_GROUP_WAIT_SECONDS for the others, which are stored as "received" and sent with it as
+ * one CRM lead. A lead whose submission is already being or was delivered is sent on its own, and
+ * staff are told.
  */
 
 import type { FastifyInstance } from "fastify";
 import type { Kysely } from "kysely";
 import type { Env } from "@lim/config";
 import { encrypt, isIpAllowed, normaliseCreditexLead, problems } from "@lim/core";
-import type { Database } from "@lim/db";
+import { joinLeadGroup, lockLeadGroup, type Database, type GroupJoin } from "@lim/db";
+import { enqueueDelivery, type PgBoss } from "@lim/jobs";
+import { notifyInBackground } from "@lim/notify";
 import type { RateLimiters } from "../../plugins/rate-limits.js";
 import { recordRejection, storeLead, type SubmitSource } from "../../services/submit-lead.js";
 
 export interface CreditexRouteOptions {
   db: Kysely<Database>;
   config: Env;
+  boss: PgBoss;
   limiters: RateLimiters;
 }
 
@@ -112,18 +119,61 @@ export async function creditexRoutes(
       );
     }
 
-    const stored = await db.transaction().execute((trx) =>
-      storeLead(trx, config, {
+    const { stored, join } = await db.transaction().execute(async (trx) => {
+      let join: GroupJoin = { role: "first" };
+      if (groupKey) {
+        await lockLeadGroup(trx, platform.id, groupKey);
+        join = await joinLeadGroup(trx, platform.id, groupKey);
+      }
+      const stored = await storeLead(trx, config, {
         ...base,
         channel: "api",
         adminUserId: null,
         lead,
         agentId: null,
         groupKey,
-        status: "received",
+        status: join.role === "member" ? "received" : "queued",
         acceptedHttpStatus: 200,
-      }),
-    );
+      });
+      if (!stored.created) return { stored, join };
+
+      if (join.role === "first") {
+        const wait = groupKey ? config.CREDITEX_GROUP_WAIT_SECONDS : undefined;
+        await enqueueDelivery(opts.boss, trx, { leadId: stored.leadId }, wait);
+      } else {
+        await trx
+          .insertInto("lead_events")
+          .values({
+            lead_id: stored.leadId,
+            type: join.role === "member" ? "grouped" : "late_in_group",
+            actor_type: "system",
+            detail: JSON.stringify({ group_key: groupKey, with_lead_ref: join.firstLeadRef }),
+          })
+          .execute();
+        if (join.role === "late") await enqueueDelivery(opts.boss, trx, { leadId: stored.leadId });
+      }
+      return { stored, join };
+    });
+
+    if (stored.created && join.role === "late") {
+      notifyInBackground(
+        { db, config },
+        {
+          event: "lead.late_in_group",
+          dedupeKey: `lead.late_in_group:${stored.body.lead_ref}`,
+          title: "Creditex lead sent on its own",
+          body:
+            `Creditex lead ${lead.external_lead_id} arrived after the rest of its submission ` +
+            `(${groupKey}) was sent to HubSpot, so it was sent as a separate lead.`,
+          link: `/leads/${stored.body.lead_ref}`,
+        },
+        (err) =>
+          request.log.warn(
+            { err: err instanceof Error ? err.message : err },
+            "notification failed",
+          ),
+      );
+    }
     return reply.code(200).send(stored.body);
   });
 }
