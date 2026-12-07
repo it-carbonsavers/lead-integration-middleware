@@ -61,7 +61,7 @@ export async function waitingGroupMembers(
 ) {
   return db
     .selectFrom("leads")
-    .select(["id", "lead_ref", "product_interest"])
+    .select(["id", "lead_ref", "external_lead_id", "product_interest"])
     .where("platform_id", "=", platformId)
     .where("group_key", "=", groupKey)
     .where("status", "=", "received")

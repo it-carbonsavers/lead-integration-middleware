@@ -117,6 +117,14 @@ export const NOTIFICATION_EVENTS: NotificationEvent[] = [
     defaultRoles: OPS_ROLES,
   },
   {
+    key: "signal.failed",
+    label: "Creditex signal not received",
+    description:
+      "A status update for a Creditex lead was not received by Creditex after every retry, so it needs resending.",
+    group: "Lead delivery",
+    defaultRoles: OPS_ROLES,
+  },
+  {
     key: "delivery.destination_down",
     label: "HubSpot delivery failing",
     description:
@@ -246,6 +254,7 @@ const SEVERITY: Record<string, Severity> = {
   "delivery.failed": "urgent",
   "delivery.destination_down": "urgent",
   "lead.late_in_group": "warning",
+  "signal.failed": "urgent",
   "sync.failed": "warning",
   "worker.down": "urgent",
   "recording.unmatched": "warning",

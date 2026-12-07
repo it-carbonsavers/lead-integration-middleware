@@ -87,6 +87,14 @@ export const envSchema = z
     CREDITEX_PLATFORM_CODE: z.string().min(1).default("CREDITEX"),
     /** Seconds the first lead of a multi-product Creditex submission waits for the others. */
     CREDITEX_GROUP_WAIT_SECONDS: intFromEnv(60, 0, 3_600),
+    /**
+     * Where lead status signals for Creditex leads are POSTed. Unset: signals wait as "pending"
+     * and are sent once it is set. Treat as a secret (it may carry a token); never logged.
+     */
+    CREDITEX_SIGNAL_URL: z
+      .string()
+      .regex(/^https?:\/\//, "must start with http:// or https://")
+      .optional(),
     /** Lead personal data is kept this long, then deleted or anonymised (retention job: later phase). */
     LEAD_RETENTION_DAYS: intFromEnv(730, 1, 3_650),
     /** Delivery retries after the first failed attempt before a lead is dead-lettered. */

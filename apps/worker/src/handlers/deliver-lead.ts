@@ -12,13 +12,16 @@
  * Grouped leads (one form submission, several products): the group's first lead carries the job.
  * The members still waiting ("received") when it is claimed are sent with it as one CRM lead, with
  * all their products, and are marked delivered with the same destination ids.
+ *
+ * Creditex leads: once delivered, a LEAD_ACCEPTED signal is queued for each Ref ID sent.
  */
 
 import { sql, type Kysely } from "kysely";
 import type { Logger } from "pino";
 import type { Env } from "@lim/config";
-import { DestinationError, QUEUES, type DestinationAdapter } from "@lim/core";
+import { creditexSignalBody, DestinationError, QUEUES, type DestinationAdapter } from "@lim/core";
 import {
+  addPartnerSignals,
   lockLeadGroup,
   resolveDestinationForPlatform,
   toCanonicalLead,
@@ -27,7 +30,9 @@ import {
   type Destination,
   type Lead,
   type LeadStatus,
+  type NewPartnerSignal,
 } from "@lim/db";
+import type { Transaction } from "kysely";
 import { createAdapter, type AdapterDeps } from "@lim/destinations";
 import type { DeliverLeadJob } from "@lim/jobs";
 
@@ -40,6 +45,8 @@ export interface DeliverDeps {
   adapterDeps?: Partial<AdapterDeps>;
   /** Queue the later re-write of the lead's general fields (adapters with refreshLead only). */
   scheduleRefresh?: (leadId: string) => Promise<void>;
+  /** Queue sending of a lead's partner signals, inside the given transaction. */
+  queuePartnerSignals?: (trx: Transaction<Database>, leadId: string) => Promise<unknown>;
 }
 
 export interface DeliverJob {
@@ -236,6 +243,17 @@ export async function deliverLead(deps: DeliverDeps, job: DeliverJob): Promise<D
           });
         }
       }
+      if (canonical.platformCode === config.CREDITEX_PLATFORM_CODE) {
+        const accepted = leadAcceptedSignals(
+          [lead, ...members],
+          new Date(),
+          config.REPORT_TIMEZONE,
+        );
+        await addPartnerSignals(trx, accepted);
+        if (deps.queuePartnerSignals) {
+          for (const s of accepted) await deps.queuePartnerSignals(trx, s.leadId);
+        }
+      }
     });
     log.info(
       {
@@ -309,6 +327,40 @@ export async function deliverLead(deps: DeliverDeps, job: DeliverJob): Promise<D
     if (nextStatus === "failed") return "failed";
     throw de;
   }
+}
+
+/** One LEAD_ACCEPTED per Ref ID; leads sent together name each other in a remark. */
+export function leadAcceptedSignals(
+  leads: { id: string; external_lead_id: string | null }[],
+  at: Date,
+  timeZone: string,
+): NewPartnerSignal[] {
+  const refs = leads.map((l) => l.external_lead_id).filter((r): r is string => Boolean(r));
+  return leads.flatMap((l) => {
+    if (!l.external_lead_id) return [];
+    const others = refs.filter((r) => r !== l.external_lead_id);
+    const body = creditexSignalBody(
+      {
+        refId: l.external_lead_id,
+        signal: "LEAD_ACCEPTED",
+        at,
+        partnerStatus: "Lead created",
+        remarks: others.length
+          ? `Same enquiry as ${others.join(", ")}: created as one lead in our CRM.`
+          : null,
+      },
+      timeZone,
+    );
+    return [
+      {
+        leadId: l.id,
+        refId: l.external_lead_id,
+        signal: "LEAD_ACCEPTED" as const,
+        signalTime: at,
+        payload: body,
+      },
+    ];
+  });
 }
 
 /** The distinct products of a group, in arrival order, as one multi-value field ("A;B"). */

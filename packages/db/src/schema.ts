@@ -385,6 +385,31 @@ export interface LeadOutcomesTable {
   created_at: CreatedAt;
 }
 
+/** A status signal for a lead partner (Creditex), see migration 0022. No personal data. */
+export interface PartnerSignalsTable {
+  id: Generated<string>;
+  lead_id: string;
+  /** The partner's own reference for the lead (CrediteX_Ref_ID). */
+  ref_id: string;
+  signal:
+    | "LEAD_ACCEPTED"
+    | "CONTACTED"
+    | "PROPOSAL_SENT"
+    | "CLOSED_WON"
+    | "INSTALLATION_COMPLETED"
+    | "CLOSED_LOST";
+  /** When the stage changed; sent unchanged on every retry. */
+  signal_time: Date;
+  /** The exact JSON body sent. */
+  payload: Json;
+  status: Generated<"pending" | "sent" | "failed">;
+  attempts: Generated<number>;
+  http_status: number | null;
+  last_error: string | null;
+  sent_at: Date | null;
+  created_at: CreatedAt;
+}
+
 export interface ServiceStatusTable {
   name: string;
   last_seen_at: Timestamp;
@@ -450,10 +475,12 @@ export interface Database {
   notification_rules: NotificationRulesTable;
   notifications: NotificationsTable;
   notification_log: NotificationLogTable;
+  partner_signals: PartnerSignalsTable;
 }
 
 export type Organisation = Selectable<OrganisationsTable>;
 export type LeadOutcome = Selectable<LeadOutcomesTable>;
+export type PartnerSignal = Selectable<PartnerSignalsTable>;
 export type Platform = Selectable<PlatformsTable>;
 export type NewPlatform = Insertable<PlatformsTable>;
 export type PlatformUpdate = Updateable<PlatformsTable>;

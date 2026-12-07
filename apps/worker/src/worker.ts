@@ -5,7 +5,8 @@
  *   deliver-lead (Destination Integration Layer), recordings-scan (uploads to our SFTP server),
  *   refresh-lead (re-writes HubSpot Lead fields after the portal's own workflow ran),
  *   recordings-maintenance, sync-consent, retention-purge, sync-outcomes (every 15 minutes,
- *   read-only, off unless OUTCOME_SYNC_ENABLED), notifications-check (hourly) and a one-minute
+ *   read-only, off unless OUTCOME_SYNC_ENABLED), send-partner-signals (Creditex status signals,
+ *   plus a 15-minute sweep for pending ones), notifications-check (hourly) and a one-minute
  *   heartbeat.
  */
 
@@ -13,12 +14,13 @@ import pino from "pino";
 import { ConfigError, loadConfig, loggerOptions } from "@lim/config";
 import { QUEUES } from "@lim/core";
 import { createDb, touchServiceStatus } from "@lim/db";
-import { createBoss, ensureQueues, type DeliverLeadJob } from "@lim/jobs";
+import { createBoss, enqueuePartnerSignals, ensureQueues, type DeliverLeadJob } from "@lim/jobs";
 import { runHealthChecks, runKeyChecks } from "@lim/notify";
 import { prepareObjectStorage, recordingStore, sftpRuntime } from "@lim/recordings";
 import { deliverLead } from "./handlers/deliver-lead.js";
 import { REFRESH_DELAY_SECONDS, refreshLead } from "./handlers/refresh-lead.js";
 import { runOutcomeSync } from "./handlers/outcomes.js";
+import { sendLeadSignals, sweepPendingSignals } from "./handlers/partner-signals.js";
 import {
   runMaintenance,
   runRecordingsScan,
@@ -105,6 +107,23 @@ async function main(): Promise<void> {
       });
   });
 
+  // --- Partner signals (Creditex) -------------------------------------------------
+  // Each lead's signals go out in order; the sweep picks up any left pending (URL set later,
+  // retries exhausted on an earlier signal, a job lost).
+  await boss.schedule(QUEUES.sendPartnerSignals.name, "*/15 * * * *", null, { tz: "UTC" });
+  await boss.work<{ leadId?: string } | null>(
+    QUEUES.sendPartnerSignals.name,
+    { batchSize: 1, localConcurrency: 2 },
+    async (jobs) => {
+      for (const j of jobs) {
+        const leadId = j.data?.leadId;
+        if (leadId) await sendLeadSignals({ db, config, log }, { ...j, data: { leadId } });
+        else
+          await sweepPendingSignals({ db, config, log }, (id) => enqueuePartnerSignals(boss, id));
+      }
+    },
+  );
+
   // --- Notifications (keys, deliveries, sync, recordings, sources, summaries) ---------
   await boss.schedule(QUEUES.notificationsCheck.name, "5 * * * *", null, { tz: "UTC" });
   await boss.work(
@@ -139,6 +158,9 @@ async function main(): Promise<void> {
     },
   );
 
+  const queuePartnerSignals = (trx: Parameters<typeof enqueuePartnerSignals>[2], leadId: string) =>
+    enqueuePartnerSignals(boss, leadId, trx);
+
   // Deliveries are fetched in batches and settled per job: a failure retries only that lead.
   // While batches come back full the worker keeps fetching without waiting (backlog catch-up),
   // and new leads wake it immediately via LISTEN/NOTIFY.
@@ -158,7 +180,7 @@ async function main(): Promise<void> {
       Promise.all(
         jobs.map(async (job) => {
           try {
-            await deliverLead({ db, config, log, scheduleRefresh }, job);
+            await deliverLead({ db, config, log, scheduleRefresh, queuePartnerSignals }, job);
             return { id: job.id, status: "completed" as const };
           } catch (err) {
             // Retryable failure: pg-boss schedules the retry (or dead-letters when exhausted).

@@ -467,6 +467,83 @@ describe("delivering a multi-product submission", () => {
     expect(memberEvents[2]!.detail).toMatchObject({ delivered_with: first!.lead_ref });
   });
 
+  it("queues one LEAD_ACCEPTED signal per Ref ID once the CRM lead exists", async () => {
+    const leads = submission(["Solar", "Aircon"]);
+    for (const l of leads) await post(l);
+    const [refA, refB] = leads.map((l) => l.CrediteX_Ref_ID) as [string, string];
+    const signalsFor = (refs: string[]) =>
+      t.db
+        .selectFrom("partner_signals")
+        .select(["ref_id", "signal", "status", "signal_time", "payload"])
+        .where("ref_id", "in", refs)
+        .orderBy("ref_id")
+        .execute();
+    expect(await signalsFor([refA, refB])).toEqual([]);
+
+    expect(await deliver(refA)).toBe("delivered");
+
+    const signals = await signalsFor([refA, refB]);
+    expect(signals.map((s) => [s.ref_id, s.signal, s.status])).toEqual([
+      [refA, "LEAD_ACCEPTED", "pending"],
+      [refB, "LEAD_ACCEPTED", "pending"],
+    ]);
+    const body = signals[0]!.payload as Record<string, unknown>;
+    expect(body).toMatchObject({
+      crediteX_ref_id: refA,
+      signal: "LEAD_ACCEPTED",
+      partner_status: "Lead created",
+      remarks: `Same enquiry as ${refB}: created as one lead in our CRM.`,
+    });
+    expect(body.signal_time).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+1[01]:00$/);
+    // No personal data in what is sent.
+    expect(JSON.stringify(signals.map((s) => s.payload))).not.toMatch(/Sam\b|Taylor|@|\+614/);
+  });
+
+  it("queues no signal for a lead from another source", async () => {
+    const res = await app.inject({
+      method: "POST",
+      url: "/v1/leads",
+      headers: { authorization: `Bearer ${providerKey}` },
+      payload: {
+        schema_version: "1",
+        external_lead_id: `EXT-SIG-${++seq}`,
+        transferred_at: new Date(Date.now() - 60_000).toISOString(),
+        customer: { first_name: "Kim", last_name: "Lee", phone: "0491 570 156" },
+        agent: { external_id: "AG-1" },
+        consent: { verbal_consent: true },
+      },
+    });
+    expect(res.statusCode).toBe(202);
+    const row = await t.db
+      .selectFrom("leads")
+      .select("id")
+      .where("lead_ref", "=", res.json().lead_ref)
+      .executeTakeFirstOrThrow();
+    const outcome = await deliverLead(
+      { db: t.db, config: t.config, log },
+      { id: "job-other", retryCount: 0, data: { leadId: row.id } },
+    );
+    expect(outcome).toBe("delivered");
+    const signals = await t.db
+      .selectFrom("partner_signals")
+      .select("id")
+      .where("lead_id", "=", row.id)
+      .execute();
+    expect(signals).toEqual([]);
+  });
+
+  it("queues no LEAD_ACCEPTED before delivery succeeds", async () => {
+    const [only] = submission(["Heatpump"]);
+    await post(only);
+    await expect(deliver(only!.CrediteX_Ref_ID, 0, true)).rejects.toThrow();
+    const rows = await t.db
+      .selectFrom("partner_signals")
+      .select("id")
+      .where("ref_id", "=", only!.CrediteX_Ref_ID)
+      .execute();
+    expect(rows).toEqual([]);
+  });
+
   it("adds a lead that arrives while the submission waits for a retry", async () => {
     const [heatpump, battery, solar] = submission(["Heatpump", "Battery", "Solar"]);
     await post(heatpump);

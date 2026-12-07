@@ -13,3 +13,4 @@ export * from "./repositories/destinations.js";
 export * from "./repositories/lead-groups.js";
 export * from "./lead-codec.js";
 export * from "./retention.js";
+export * from "./repositories/partner-signals.js";
