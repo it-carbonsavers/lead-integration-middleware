@@ -15,6 +15,7 @@ import { registerErrorHandling } from "./plugins/errors.js";
 import { registerRateLimiters } from "./plugins/rate-limits.js";
 import { healthRoutes } from "./routes/health.js";
 import { v1Routes } from "./routes/v1/index.js";
+import { creditexRoutes } from "./routes/partners/creditex.js";
 import { buildOpenApiDocument } from "./openapi.js";
 import type { SftpRuntime } from "@lim/recordings";
 import { adminRoutes } from "./admin/routes/index.js";
@@ -68,6 +69,7 @@ export async function buildApp({
   const openApi = buildOpenApiDocument();
   app.get("/openapi.json", async () => openApi);
   await app.register(v1Routes, { prefix: "/v1", db, config, boss, limiters });
+  await app.register(creditexRoutes, { prefix: "/partners/creditex", db, config, limiters });
   await app.register(adminRoutes, {
     prefix: "/admin/v1",
     db,

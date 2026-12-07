@@ -174,6 +174,8 @@ export interface LeadsTable {
   status_changed_at: Timestamp;
   consent_status: ConsentStatus;
   possible_duplicate_of: string | null;
+  /** Leads from one form submission share this (Creditex: Submission_ID); null when alone. */
+  group_key: string | null;
   first_name: string;
   last_name: string;
   email_enc: Buffer | null;

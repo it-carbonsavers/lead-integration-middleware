@@ -83,6 +83,8 @@ export const envSchema = z
       .default("AU"),
     /** A lead with the same phone or email seen within this many days is flagged as a possible duplicate. */
     DUPLICATE_WINDOW_DAYS: intFromEnv(30, 1, 3_650),
+    /** Code of the lead source that Creditex webhook leads (POST /partners/creditex/leads) belong to. */
+    CREDITEX_PLATFORM_CODE: z.string().min(1).default("CREDITEX"),
     /** Lead personal data is kept this long, then deleted or anonymised (retention job: later phase). */
     LEAD_RETENTION_DAYS: intFromEnv(730, 1, 3_650),
     /** Delivery retries after the first failed attempt before a lead is dead-lettered. */

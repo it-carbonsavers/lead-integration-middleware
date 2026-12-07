@@ -26,6 +26,7 @@ import * as m0017 from "./migrations/0017_notifications.js";
 import * as m0018 from "./migrations/0018_notification_settings.js";
 import * as m0019 from "./migrations/0019_sale_install_dates.js";
 import * as m0020 from "./migrations/0020_portal_lead_entry.js";
+import * as m0021 from "./migrations/0021_lead_group_key.js";
 
 export const MIGRATIONS: Record<string, Migration> = {
   "0001_foundation": m0001,
@@ -48,6 +49,7 @@ export const MIGRATIONS: Record<string, Migration> = {
   "0018_notification_settings": m0018,
   "0019_sale_install_dates": m0019,
   "0020_portal_lead_entry": m0020,
+  "0021_lead_group_key": m0021,
 };
 
 const TABLE = "schema_migrations";
