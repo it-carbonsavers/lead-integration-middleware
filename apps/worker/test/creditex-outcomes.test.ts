@@ -25,7 +25,7 @@ let queued: string[] = [];
 async function insertLead(
   platformId: string,
   crm: { leadId: string; contactId?: string },
-  over: { groupKey?: string; receivedDaysAgo?: number; ref?: string } = {},
+  over: { groupKey?: string; receivedDaysAgo?: number; ref?: string; product?: string } = {},
 ): Promise<{ id: string; ref: string }> {
   seq++;
   const ref = over.ref ?? `CX-${800000 + seq}`;
@@ -38,6 +38,7 @@ async function insertLead(
       platform_id: platformId,
       external_lead_id: ref,
       group_key: over.groupKey ?? null,
+      product_interest: over.product ?? "Heatpump",
       status: "delivered",
       consent_status: "not_captured",
       first_name: "Test",
@@ -54,6 +55,31 @@ async function insertLead(
     .returning("id")
     .executeTakeFirstOrThrow();
   return { id: row.id, ref };
+}
+
+/** Adds product pipelines as Carbon Savers names them, and one that names no product. */
+function withPipelines(fake: FakeHubSpotCrm): FakeHubSpotCrm {
+  fake.dealPipelines.push(
+    {
+      id: "p-ac",
+      label: "VIC AC - Sales",
+      stages: [
+        { id: "ac-new", label: "New Deal" },
+        { id: "ac-lost", label: "Lost" },
+      ],
+    },
+    {
+      id: "p-sb",
+      label: "VIC - Solar + Battery Sales",
+      stages: [{ id: "sb-proposal", label: "Proposal Sent" }],
+    },
+    {
+      id: "p-general",
+      label: "General Enquiries",
+      stages: [{ id: "g-proposal", label: "Proposal Sent" }],
+    },
+  );
+  return fake;
 }
 
 /** Runs the sync as a full re-read, so every lead in the pool is read again. */
@@ -188,10 +214,14 @@ describe("Creditex signals from the outcome sync", () => {
     expect(after.at(-1)!.signal_time.getTime()).toBeGreaterThanOrEqual(before - 1000);
   });
 
-  it("sends a submission's sale on every Ref ID, with the amount on the first only", async () => {
-    const fake = new FakeHubSpotCrm();
-    const first = await insertLead(creditexId, { leadId: "30" }, { groupKey: "CX-SUB1" });
-    const second = await insertLead(creditexId, { leadId: "30" }, { groupKey: "CX-SUB1" });
+  it("sends each Ref ID its own product's deal: one won, the other lost", async () => {
+    const fake = withPipelines(new FakeHubSpotCrm());
+    const heat = await insertLead(creditexId, { leadId: "30" }, { groupKey: "CX-SUB1" });
+    const ac = await insertLead(
+      creditexId,
+      { leadId: "30" },
+      { groupKey: "CX-SUB1", product: "Aircon" },
+    );
     fake.leads.set("30", { hs_pipeline_stage: "qualified-stage-id" });
     fake.deals.set("700", {
       pipeline: "p-assess",
@@ -200,29 +230,160 @@ describe("Creditex signals from the outcome sync", () => {
       sale_date: "2026-12-08",
       total_amount: "15000",
     });
-    fake.leadDeals.set("30", ["700"]);
+    fake.deals.set("701", {
+      pipeline: "p-ac",
+      dealstage: "ac-lost",
+      createdate: new Date().toISOString(),
+      hs_v2_date_entered_current_stage: "2026-12-09T00:00:00.000Z",
+      closed_lost_reason: "Too expensive",
+      total_amount: "6000",
+    });
+    fake.leadDeals.set("30", ["700", "701"]);
 
     await sync(fake);
 
-    const [a] = await signals(first.id);
-    const [b] = await signals(second.id);
-    expect(a!.payload).toEqual({
-      crediteX_ref_id: first.ref,
-      signal: "CLOSED_WON",
-      signal_time: "2026-12-08T11:00:00+11:00",
-      partner_status: "To Be Assessed",
-      amount: 15000,
-      event_date: "2026-12-08",
+    expect((await signals(heat.id)).map((s) => s.payload)).toEqual([
+      {
+        crediteX_ref_id: heat.ref,
+        signal: "CLOSED_WON",
+        signal_time: "2026-12-08T11:00:00+11:00",
+        partner_status: "To Be Assessed",
+        amount: 15000,
+        event_date: "2026-12-08",
+      },
+    ]);
+    expect((await signals(ac.id)).map((s) => s.payload)).toEqual([
+      {
+        crediteX_ref_id: ac.ref,
+        signal: "CLOSED_LOST",
+        signal_time: "2026-12-09T11:00:00+11:00",
+        partner_status: "Lost",
+        reason: "Too expensive",
+      },
+    ]);
+    expect(queued.sort()).toEqual([heat.id, ac.id].sort());
+  });
+
+  it("gives both Ref IDs of a shared Solar + Battery deal the amount, naming each other", async () => {
+    const fake = withPipelines(new FakeHubSpotCrm());
+    const solar = await insertLead(
+      creditexId,
+      { leadId: "31" },
+      { groupKey: "CX-SUB2", product: "Solar" },
+    );
+    const battery = await insertLead(
+      creditexId,
+      { leadId: "31" },
+      { groupKey: "CX-SUB2", product: "Battery" },
+    );
+    fake.leads.set("31", { hs_pipeline_stage: "qualified-stage-id" });
+    fake.deals.set("710", {
+      pipeline: "p-sb",
+      dealstage: "sb-proposal",
+      createdate: new Date().toISOString(),
+      proposal_sent_date: "2026-12-04",
+      total_amount: "21000",
     });
-    expect(b!.payload).toEqual({
-      crediteX_ref_id: second.ref,
-      signal: "CLOSED_WON",
-      signal_time: "2026-12-08T11:00:00+11:00",
-      partner_status: "To Be Assessed",
-      event_date: "2026-12-08",
-      remarks: `Same enquiry as ${first.ref}: the amount is reported on ${first.ref}.`,
+    fake.leadDeals.set("31", ["710"]);
+
+    await sync(fake);
+
+    const [s] = await signals(solar.id);
+    const [b] = await signals(battery.id);
+    expect(s!.payload).toMatchObject({
+      signal: "PROPOSAL_SENT",
+      amount: 21000,
+      remarks: `Amount also tracked in ${battery.ref}.`,
     });
-    expect(queued.sort()).toEqual([first.id, second.id].sort());
+    expect(b!.payload).toMatchObject({
+      signal: "PROPOSAL_SENT",
+      amount: 21000,
+      remarks: `Amount also tracked in ${solar.ref}.`,
+    });
+  });
+
+  it("loses only the Ref IDs without a deal when the CRM lead is disqualified", async () => {
+    const fake = withPipelines(new FakeHubSpotCrm());
+    const heat = await insertLead(creditexId, { leadId: "32" }, { groupKey: "CX-SUB3" });
+    const ac = await insertLead(
+      creditexId,
+      { leadId: "32" },
+      { groupKey: "CX-SUB3", product: "Aircon" },
+    );
+    fake.leads.set("32", {
+      hs_pipeline_stage: "unqualified-stage-id",
+      hs_v2_date_entered_current_stage: "2026-12-10T00:00:00.000Z",
+      hs_lead_disqualification_reason: "Only wanted a heat pump",
+    });
+    fake.deals.set("720", {
+      pipeline: "p-sales",
+      dealstage: "s-proposal",
+      createdate: new Date().toISOString(),
+      proposal_sent_date: "2026-12-04",
+      total_amount: "9800",
+    });
+    // A battery upsell: not a product Creditex sent, so ignored.
+    fake.deals.set("721", {
+      pipeline: "p-sb",
+      dealstage: "sb-proposal",
+      createdate: new Date().toISOString(),
+      proposal_sent_date: "2026-12-05",
+      total_amount: "12000",
+    });
+    fake.leadDeals.set("32", ["720", "721"]);
+
+    await sync(fake);
+
+    expect((await signals(heat.id)).map((s) => s.payload)).toEqual([
+      {
+        crediteX_ref_id: heat.ref,
+        signal: "PROPOSAL_SENT",
+        signal_time: "2026-12-04T11:00:00+11:00",
+        partner_status: "Proposal Sent",
+        amount: 9800,
+      },
+    ]);
+    expect((await signals(ac.id)).map((s) => s.payload)).toEqual([
+      {
+        crediteX_ref_id: ac.ref,
+        signal: "CLOSED_LOST",
+        signal_time: "2026-12-10T11:00:00+11:00",
+        partner_status: "Disqualified",
+        reason: "Only wanted a heat pump",
+      },
+    ]);
+  });
+
+  it("falls back to a deal whose pipeline names no product, shared by every Ref ID", async () => {
+    const fake = withPipelines(new FakeHubSpotCrm());
+    const heat = await insertLead(creditexId, { leadId: "33" }, { groupKey: "CX-SUB4" });
+    const ac = await insertLead(
+      creditexId,
+      { leadId: "33" },
+      { groupKey: "CX-SUB4", product: "Aircon" },
+    );
+    fake.leads.set("33", { hs_pipeline_stage: "qualified-stage-id" });
+    fake.deals.set("730", {
+      pipeline: "p-general",
+      dealstage: "g-proposal",
+      createdate: new Date().toISOString(),
+      proposal_sent_date: "2026-12-04",
+      total_amount: "5000",
+    });
+    fake.leadDeals.set("33", ["730"]);
+
+    await sync(fake);
+
+    expect((await signals(heat.id))[0]!.payload).toMatchObject({
+      signal: "PROPOSAL_SENT",
+      amount: 5000,
+      remarks: `Amount also tracked in ${ac.ref}.`,
+    });
+    expect((await signals(ac.id))[0]!.payload).toMatchObject({
+      signal: "PROPOSAL_SENT",
+      amount: 5000,
+      remarks: `Amount also tracked in ${heat.ref}.`,
+    });
   });
 
   it("sends CLOSED_LOST with the time the deal entered its lost stage", async () => {

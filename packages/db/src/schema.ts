@@ -329,9 +329,14 @@ export interface LeadDealsTable {
   linked: Generated<boolean>;
   pipeline: string | null;
   stage: string | null;
+  /** Products the deal is for, from its pipeline name (e.g. "Heatpump"; Solar + Battery: both). */
+  products: Generated<string[]>;
   deal_created_at: Date | null;
   proposal_sent_at: Date | null;
   lost: Generated<boolean>;
+  /** When the deal entered its cancelled / lost stage (else its close date), and why. */
+  lost_at: Date | null;
+  lost_reason: string | null;
   sold: Generated<boolean>;
   sold_at: Date | null;
   /** HubSpot deal approval_date. */

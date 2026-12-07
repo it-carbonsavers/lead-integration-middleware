@@ -2,12 +2,14 @@
  * Which status signals a Creditex lead has earned, from what the outcome sync read back from the
  * CRM, and which of them still need to be sent.
  *
+ * Each Ref ID follows the deal for its own product (see dealForProduct).
+ *
  * Milestones (each with the time the stage changed, never the time we noticed):
- *   CONTACTED               first connected call
+ *   CONTACTED               first connected call on the CRM lead
  *   PROPOSAL_SENT           the deal's proposal sent date (amount: the quote)
  *   CLOSED_WON              the deal is sold (amount: the sale value; event date: the sale date)
  *   INSTALLATION_COMPLETED  the deal's installation date (amount: the sale value)
- *   CLOSED_LOST             the deal fell through, or the lead was disqualified (with the reason)
+ *   CLOSED_LOST             the deal fell through, or (no deal) the CRM lead was disqualified
  *
  * Sending rules (the partner keeps the stage of the newest signal it received):
  *   - every milestone not sent yet, oldest first, unless it is behind the lead's current stage and
@@ -26,14 +28,13 @@ import {
   type PartnerSignalInput,
 } from "./partner-signals.js";
 
-/** What the outcome sync knows about a lead (one lead_outcomes row). */
-export interface StageOutcome {
-  leadStage: string | null;
-  leadStageChangedAt: Date | null;
-  disqualificationReason: string | null;
-  callsConnected: number;
-  contactedAt: Date | null;
-  dealStage: string | null;
+/** A deal, as the outcome sync stored it (one lead_deals row). */
+export interface StageDeal {
+  dealId: string;
+  /** Products the deal is for (from its pipeline name); empty when the name names none. */
+  products: string[];
+  createdAt: Date | null;
+  stage: string | null;
   proposalSentAt: Date | null;
   quoteValue: number | null;
   sold: boolean;
@@ -43,6 +44,17 @@ export interface StageOutcome {
   lost: boolean;
   lostAt: Date | null;
   lostReason: string | null;
+}
+
+/** What the outcome sync knows about one Ref ID: its CRM lead, and the deal it follows. */
+export interface StageOutcome {
+  leadStage: string | null;
+  leadStageChangedAt: Date | null;
+  disqualificationReason: string | null;
+  callsConnected: number;
+  contactedAt: Date | null;
+  /** The deal for the Ref ID's product (see dealForProduct), if there is one. */
+  deal: StageDeal | null;
 }
 
 /** A stage the lead has reached, ready to become a signal. */
@@ -69,7 +81,8 @@ export interface DueSignal extends Milestone {
   older: boolean;
 }
 
-const DISQUALIFIED = /disqualif|unqualif/i;
+/** CRM lead stages where the customer did not go ahead. */
+const LEAD_LOST = /disqualif|unqualif|\blost\b/i;
 /** What event_date means for each signal that has one. */
 const EVENT_DATE_NAME: Partial<Record<PartnerSignalCode, string>> = {
   CLOSED_WON: "date won",
@@ -83,10 +96,14 @@ const RANK: Partial<Record<PartnerSignalCode, number>> = {
   INSTALLATION_COMPLETED: 4,
 };
 
-/** The milestones the lead has reached. `now` stands in for a stage time the CRM does not have. */
+/**
+ * The milestones the Ref ID has reached. `now` stands in for a stage time the CRM does not have.
+ * Contacted comes from the CRM lead, shared by every Ref ID of a submission. Proposal, won,
+ * installed and lost come from the Ref ID's own deal; a Ref ID with no deal is lost when the CRM
+ * lead is disqualified or lost.
+ */
 export function creditexMilestones(o: StageOutcome, now: Date): Milestone[] {
   const out: Milestone[] = [];
-  const dealStatus = o.dealStage ?? "Deal";
   if (o.callsConnected > 0) {
     out.push({
       signal: "CONTACTED",
@@ -95,50 +112,80 @@ export function creditexMilestones(o: StageOutcome, now: Date): Milestone[] {
       partnerStatus: o.leadStage ?? "Contacted",
     });
   }
-  if (o.proposalSentAt) {
-    out.push({
-      signal: "PROPOSAL_SENT",
-      at: o.proposalSentAt,
-      partnerStatus: dealStatus,
-      amount: o.quoteValue,
-    });
-  }
-  if (o.sold) {
-    out.push({
-      signal: "CLOSED_WON",
-      at: o.soldAt ?? now,
-      ...(o.soldAt ? {} : { estimated: true }),
-      partnerStatus: dealStatus,
-      amount: o.saleValue,
-      eventDate: o.soldAt,
-    });
-    if (o.installedAt) {
+  const d = o.deal;
+  if (!d) {
+    if (o.leadStage && LEAD_LOST.test(o.leadStage)) {
       out.push({
-        signal: "INSTALLATION_COMPLETED",
-        at: o.installedAt,
-        partnerStatus: dealStatus,
-        amount: o.saleValue,
-        eventDate: o.installedAt,
+        signal: "CLOSED_LOST",
+        at: o.leadStageChangedAt ?? now,
+        ...(o.leadStageChangedAt ? {} : { estimated: true }),
+        partnerStatus: o.leadStage,
+        reason: o.disqualificationReason ?? o.leadStage,
       });
     }
-  } else if (o.lost) {
+    return sortMilestones(out);
+  }
+  const dealStatus = d.stage ?? "Deal";
+  if (d.proposalSentAt) {
     out.push({
-      signal: "CLOSED_LOST",
-      at: o.lostAt ?? now,
-      ...(o.lostAt ? {} : { estimated: true }),
+      signal: "PROPOSAL_SENT",
+      at: d.proposalSentAt,
       partnerStatus: dealStatus,
-      reason: o.lostReason ?? o.dealStage,
-    });
-  } else if (o.leadStage && DISQUALIFIED.test(o.leadStage)) {
-    out.push({
-      signal: "CLOSED_LOST",
-      at: o.leadStageChangedAt ?? now,
-      ...(o.leadStageChangedAt ? {} : { estimated: true }),
-      partnerStatus: o.leadStage,
-      reason: o.disqualificationReason ?? o.leadStage,
+      amount: d.quoteValue,
     });
   }
-  return out.sort((a, b) => a.at.getTime() - b.at.getTime() || order(a.signal) - order(b.signal));
+  if (d.sold) {
+    out.push({
+      signal: "CLOSED_WON",
+      at: d.soldAt ?? now,
+      ...(d.soldAt ? {} : { estimated: true }),
+      partnerStatus: dealStatus,
+      amount: d.saleValue,
+      eventDate: d.soldAt,
+    });
+    if (d.installedAt) {
+      out.push({
+        signal: "INSTALLATION_COMPLETED",
+        at: d.installedAt,
+        partnerStatus: dealStatus,
+        amount: d.saleValue,
+        eventDate: d.installedAt,
+      });
+    }
+  } else if (d.lost) {
+    out.push({
+      signal: "CLOSED_LOST",
+      at: d.lostAt ?? now,
+      ...(d.lostAt ? {} : { estimated: true }),
+      partnerStatus: dealStatus,
+      reason: d.lostReason ?? d.stage,
+    });
+  }
+  return sortMilestones(out);
+}
+
+const sortMilestones = (ms: Milestone[]) =>
+  ms.sort((a, b) => a.at.getTime() - b.at.getTime() || order(a.signal) - order(b.signal));
+
+/** How far a deal has gone, for picking between deals of one product: sold first, lost last. */
+const dealRank = (d: StageDeal) => (d.sold ? 0 : d.lost ? 3 : d.proposalSentAt ? 1 : 2);
+const bestDeal = (deals: StageDeal[]): StageDeal | null =>
+  [...deals].sort(
+    (a, b) =>
+      dealRank(a) - dealRank(b) || (b.createdAt?.getTime() ?? 0) - (a.createdAt?.getTime() ?? 0),
+  )[0] ?? null;
+
+/**
+ * The deal a Ref ID follows: the deal for its product (the furthest along, if several). When
+ * none is for its product, a deal whose pipeline names no product stands in (the furthest along).
+ * Deals only for other products (another Ref ID's, or an upsell) are not followed.
+ */
+export function dealForProduct(product: string | null, deals: StageDeal[]): StageDeal | null {
+  const own = product
+    ? deals.filter((d) => d.products.some((p) => p.toLowerCase() === product.toLowerCase()))
+    : [];
+  if (own.length) return bestDeal(own);
+  return bestDeal(deals.filter((d) => d.products.length === 0));
 }
 
 /** The signals to queue now, oldest first, given what was queued before. */

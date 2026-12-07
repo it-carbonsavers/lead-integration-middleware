@@ -2,9 +2,10 @@
  * After the outcome sync saved what HubSpot says about Creditex leads, queue the status signals
  * they have earned (see creditex-stages.ts in @lim/core for the rules).
  *
- * Leads of one submission share one CRM lead, so they reach the same stages. Each Ref ID gets
- * every signal, but amounts go on the submission's first Ref ID only; the others say where the
- * amount was reported.
+ * Leads of one submission share one CRM lead, but each product gets its own deal: each Ref ID
+ * follows the deal for its product, with that deal's amount. Contacted is shared. When a deal
+ * covers several Ref IDs (Solar + Battery share one; a deal whose pipeline names no product
+ * stands in for all), each of them gets the full amount and names the others in a remark.
  */
 
 import { sql, type Kysely } from "kysely";
@@ -14,11 +15,14 @@ import {
   creditexMilestones,
   creditexSignalBody,
   dueSignals,
+  dealForProduct,
+  productsInPipeline,
   type DueSignal,
   type QueuedSignal,
-  type StageOutcome,
+  type StageDeal,
 } from "@lim/core";
-import { addPartnerSignals, type Database, type LeadOutcome } from "@lim/db";
+import type { Selectable } from "kysely";
+import { addPartnerSignals, type Database, type LeadDealsTable, type LeadOutcome } from "@lim/db";
 
 export interface CreditexSignalDeps {
   db: Kysely<Database>;
@@ -28,7 +32,7 @@ export interface CreditexSignalDeps {
   queuePartnerSignals?: (leadId: string) => Promise<unknown>;
 }
 
-/** Signals with an amount: on a shared CRM lead only the first Ref ID carries it. */
+/** Signals with an amount: a shared deal's amount is named as also tracked elsewhere. */
 const WITH_AMOUNT = new Set(["PROPOSAL_SENT", "CLOSED_WON", "INSTALLATION_COMPLETED"]);
 
 /** The id of the Creditex lead source, if there is one. */
@@ -63,6 +67,7 @@ export async function raiseCreditexSignals(
       "l.id",
       "l.external_lead_id as refId",
       "l.group_key as groupKey",
+      "l.product_interest as product",
       sql<string | null>`l.destination_ids->>'leadId'`.as("crmLeadId"),
     ])
     .where("l.id", "in", leadIds)
@@ -72,7 +77,13 @@ export async function raiseCreditexSignals(
     .execute();
   if (!leads.length) return 0;
 
-  const firstRefs = await firstRefsOfSubmissions(
+  const ids = leads.map((l) => l.id);
+  const dealRows = await db
+    .selectFrom("lead_deals")
+    .selectAll()
+    .where("lead_id", "in", ids)
+    .execute();
+  const siblings = await submissionLeads(
     db,
     platformId,
     leads.map((l) => l.groupKey).filter((g): g is string => !!g),
@@ -80,22 +91,37 @@ export async function raiseCreditexSignals(
   const queuedRows = await db
     .selectFrom("partner_signals")
     .select(["lead_id", "signal", "signal_time", "payload"])
-    .where(
-      "lead_id",
-      "in",
-      leads.map((l) => l.id),
-    )
+    .where("lead_id", "in", ids)
     .execute();
 
   let raised = 0;
   for (const lead of leads) {
     if (!lead.refId) continue;
-    const firstRef =
-      lead.groupKey && lead.crmLeadId ? firstRefs.get(`${lead.groupKey}|${lead.crmLeadId}`) : null;
-    const carriesAmount = !firstRef || firstRef === lead.refId;
+    const deals = dealsOf(lead, dealRows);
+    const deal = dealForProduct(lead.product, deals);
+    // Other Ref IDs of the submission that follow the same deal.
+    const sharedWith = deal
+      ? siblings
+          .filter(
+            (x) =>
+              x.groupKey === lead.groupKey &&
+              x.crmLeadId === lead.crmLeadId &&
+              x.refId !== lead.refId &&
+              dealForProduct(x.product, deals)?.dealId === deal.dealId,
+          )
+          .map((x) => x.refId)
+      : [];
 
-    const milestones = creditexMilestones(stageOutcome(lead), now).map((m) =>
-      carriesAmount ? m : { ...m, amount: null },
+    const milestones = creditexMilestones(
+      {
+        leadStage: lead.lead_stage,
+        leadStageChangedAt: lead.lead_stage_changed_at,
+        disqualificationReason: lead.disqualification_reason,
+        callsConnected: lead.calls_connected,
+        contactedAt: lead.contacted_at,
+        deal,
+      },
+      now,
     );
     const queued: QueuedSignal[] = queuedRows
       .filter((q) => q.lead_id === lead.id)
@@ -121,7 +147,7 @@ export async function raiseCreditexSignals(
         signal: d.signal,
         signalTime: d.at,
         payload: creditexSignalBody(
-          { ...d, refId, remarks: remarksFor(d, carriesAmount ? null : firstRef) },
+          { ...d, refId, remarks: remarksFor(d, sharedWith) },
           config.REPORT_TIMEZONE,
         ),
       })),
@@ -149,12 +175,12 @@ export async function raiseCreditexSignals(
   return raised;
 }
 
-function remarksFor(d: DueSignal, amountOn: string | null): string | null {
+function remarksFor(d: DueSignal, sharedWith: string[]): string | null {
   const parts: string[] = [];
   if (d.kind === "update" && d.changed?.length) parts.push(changedRemark(d.changed));
   if (d.kind === "reopened") parts.push("Reopened after being lost.");
-  if (amountOn && WITH_AMOUNT.has(d.signal))
-    parts.push(`Same enquiry as ${amountOn}: the amount is reported on ${amountOn}.`);
+  if (sharedWith.length && d.amount != null && WITH_AMOUNT.has(d.signal))
+    parts.push(`Amount also tracked in ${sharedWith.join(", ")}.`);
   return parts.length ? parts.join(" ") : null;
 }
 
@@ -166,22 +192,15 @@ export function changedRemark(fields: string[]): string {
   return `${list.charAt(0).toUpperCase()}${list.slice(1)} ${verb} been changed since the last update.`;
 }
 
-/**
- * For each submission (group key) and CRM lead, the Ref ID of its first lead: the one whose
- * delivery created that CRM lead.
- */
-async function firstRefsOfSubmissions(
-  db: Kysely<Database>,
-  platformId: string,
-  groupKeys: string[],
-): Promise<Map<string, string>> {
-  const out = new Map<string, string>();
-  if (!groupKeys.length) return out;
+/** Every Creditex lead of these submissions, with its product. */
+async function submissionLeads(db: Kysely<Database>, platformId: string, groupKeys: string[]) {
+  if (!groupKeys.length) return [];
   const rows = await db
     .selectFrom("leads")
     .select([
       "external_lead_id as refId",
       "group_key as groupKey",
+      "product_interest as product",
       sql<string | null>`destination_ids->>'leadId'`.as("crmLeadId"),
     ])
     .where("platform_id", "=", platformId)
@@ -189,30 +208,48 @@ async function firstRefsOfSubmissions(
     .orderBy("received_at")
     .orderBy("id")
     .execute();
-  for (const r of rows) {
-    const key = `${r.groupKey}|${r.crmLeadId}`;
-    if (r.refId && r.crmLeadId && !out.has(key)) out.set(key, r.refId);
-  }
-  return out;
+  return rows.filter((r): r is typeof r & { refId: string } => !!r.refId);
 }
 
-function stageOutcome(o: LeadOutcome): StageOutcome {
+type DealRow = Selectable<LeadDealsTable>;
+
+/** The lead's deals; a lead read before deals were stored one by one uses its main deal. */
+function dealsOf(lead: LeadOutcome & { id: string }, rows: DealRow[]): StageDeal[] {
   const num = (v: string | null) => (v === null ? null : Number(v));
-  return {
-    leadStage: o.lead_stage,
-    leadStageChangedAt: o.lead_stage_changed_at,
-    disqualificationReason: o.disqualification_reason,
-    callsConnected: o.calls_connected,
-    contactedAt: o.contacted_at,
-    dealStage: o.deal_stage,
-    proposalSentAt: o.proposal_sent_at,
-    quoteValue: num(o.quote_value),
-    sold: o.sold,
-    soldAt: o.sold_at,
-    installedAt: o.installed_at,
-    saleValue: num(o.sale_value),
-    lost: o.lost,
-    lostAt: o.lost_at,
-    lostReason: o.lost_reason,
-  };
+  const own = rows.filter((r) => r.lead_id === lead.id);
+  if (own.length) {
+    return own.map((r) => ({
+      dealId: r.deal_id,
+      products: r.products,
+      createdAt: r.deal_created_at,
+      stage: r.stage,
+      proposalSentAt: r.proposal_sent_at,
+      quoteValue: num(r.quote_value),
+      sold: r.sold,
+      soldAt: r.sold_at,
+      installedAt: r.installed_at,
+      saleValue: num(r.sale_value),
+      lost: r.lost,
+      lostAt: r.lost_at,
+      lostReason: r.lost_reason,
+    }));
+  }
+  if (!lead.deal_id) return [];
+  return [
+    {
+      dealId: lead.deal_id,
+      products: productsInPipeline(lead.deal_pipeline),
+      createdAt: lead.deal_created_at,
+      stage: lead.deal_stage,
+      proposalSentAt: lead.proposal_sent_at,
+      quoteValue: num(lead.quote_value),
+      sold: lead.sold,
+      soldAt: lead.sold_at,
+      installedAt: lead.installed_at,
+      saleValue: num(lead.sale_value),
+      lost: lead.lost,
+      lostAt: lead.lost_at,
+      lostReason: lead.lost_reason,
+    },
+  ];
 }

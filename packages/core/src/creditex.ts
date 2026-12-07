@@ -32,6 +32,7 @@ export const CREDITEX_FIELDS = [
 ] as const;
 
 export const CREDITEX_PRODUCTS = ["Heatpump", "Aircon", "Solar", "Battery"] as const;
+export type CreditexProduct = (typeof CREDITEX_PRODUCTS)[number];
 
 const textField = z.string().max(500);
 
@@ -245,4 +246,18 @@ export function normaliseCreditexLead(
       },
     },
   };
+}
+
+/** Pipeline name keywords for each product (e.g. "VIC Heat Pumps - Installations", "VIC AC - Sales"). */
+const PRODUCT_IN_PIPELINE: [CreditexProduct, RegExp][] = [
+  ["Heatpump", /heat\s*pumps?|\bHP\b/i],
+  ["Aircon", /\bAC\b|air\s*-?\s*con/i],
+  ["Solar", /solar/i],
+  ["Battery", /batter(y|ies)/i],
+];
+
+/** The products a deal pipeline is for, from its name. Empty when the name names none. */
+export function productsInPipeline(pipeline: string | null | undefined): CreditexProduct[] {
+  if (!pipeline) return [];
+  return PRODUCT_IN_PIPELINE.filter(([, re]) => re.test(pipeline)).map(([p]) => p);
 }

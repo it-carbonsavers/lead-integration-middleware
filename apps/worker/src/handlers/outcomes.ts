@@ -24,6 +24,7 @@
 import { sql, type Kysely } from "kysely";
 import type { Logger } from "pino";
 import type { Env } from "@lim/config";
+import { productsInPipeline } from "@lim/core";
 import { touchServiceStatus, type Database, type LeadOutcome } from "@lim/db";
 import {
   createOutcomeReader,
@@ -387,6 +388,9 @@ async function saveOutcome(
           deal_created_at: x.createdAt,
           proposal_sent_at: x.proposalSentAt,
           lost: x.lost,
+          lost_at: x.lostAt,
+          lost_reason: x.lostReason,
+          products: productsInPipeline(x.pipeline),
           sold: x.sold,
           sold_at: x.soldAt ?? (x.dealId === d?.dealId ? soldAt : null),
           approved_at: x.approvedAt,

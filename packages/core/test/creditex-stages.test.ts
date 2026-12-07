@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   creditexMilestones,
+  dealForProduct,
   dueSignals,
+  productsInPipeline,
   type Milestone,
   type QueuedSignal,
+  type StageDeal,
   type StageOutcome,
 } from "../src/index.js";
 
@@ -11,13 +14,11 @@ const TZ = "Australia/Sydney";
 const NOW = new Date("2026-12-20T00:00:00Z");
 const at = (iso: string) => new Date(iso);
 
-const outcome = (over: Partial<StageOutcome> = {}): StageOutcome => ({
-  leadStage: "New",
-  leadStageChangedAt: null,
-  disqualificationReason: null,
-  callsConnected: 0,
-  contactedAt: null,
-  dealStage: null,
+const deal = (over: Partial<StageDeal> = {}): StageDeal => ({
+  dealId: "d1",
+  products: ["Heatpump"],
+  createdAt: at("2026-12-02T00:00:00Z"),
+  stage: "New Deal",
   proposalSentAt: null,
   quoteValue: null,
   sold: false,
@@ -30,6 +31,16 @@ const outcome = (over: Partial<StageOutcome> = {}): StageOutcome => ({
   ...over,
 });
 
+const outcome = (over: Partial<StageOutcome> = {}): StageOutcome => ({
+  leadStage: "New",
+  leadStageChangedAt: null,
+  disqualificationReason: null,
+  callsConnected: 0,
+  contactedAt: null,
+  deal: null,
+  ...over,
+});
+
 const queued = (
   signal: QueuedSignal["signal"],
   iso: string,
@@ -37,6 +48,57 @@ const queued = (
 ): QueuedSignal => ({ signal, at: at(iso), amount: null, eventDate: null, reason: null, ...over });
 
 const codes = (ms: { signal: string }[]) => ms.map((m) => m.signal);
+
+describe("productsInPipeline", () => {
+  it("reads the product from the pipeline name", () => {
+    expect(productsInPipeline("VIC Heat Pumps - Installations")).toEqual(["Heatpump"]);
+    expect(productsInPipeline("NSW HP - Sales")).toEqual(["Heatpump"]);
+    expect(productsInPipeline("VIC AC - Sales")).toEqual(["Aircon"]);
+    expect(productsInPipeline("Air Con Installs")).toEqual(["Aircon"]);
+    expect(productsInPipeline("VIC - Solar + Battery Sales")).toEqual(["Solar", "Battery"]);
+  });
+
+  it("finds none in a name without a product", () => {
+    expect(productsInPipeline("VIC - Assessments")).toEqual([]);
+    expect(productsInPipeline("HVAC Service")).toEqual([]);
+    expect(productsInPipeline("SHIPPING")).toEqual([]);
+    expect(productsInPipeline(null)).toEqual([]);
+  });
+});
+
+describe("dealForProduct", () => {
+  const heat = deal({ dealId: "heat", products: ["Heatpump"] });
+  const ac = deal({ dealId: "ac", products: ["Aircon"] });
+  const solarBattery = deal({ dealId: "sb", products: ["Solar", "Battery"] });
+  const unnamed = deal({ dealId: "unnamed", products: [] });
+
+  it("follows the deal for the Ref ID's product", () => {
+    expect(dealForProduct("Heatpump", [ac, heat])?.dealId).toBe("heat");
+    expect(dealForProduct("Aircon", [ac, heat])?.dealId).toBe("ac");
+  });
+
+  it("shares a Solar + Battery deal between both products", () => {
+    expect(dealForProduct("Solar", [solarBattery])?.dealId).toBe("sb");
+    expect(dealForProduct("Battery", [solarBattery])?.dealId).toBe("sb");
+  });
+
+  it("ignores deals only for other products (an upsell, another Ref ID's deal)", () => {
+    expect(dealForProduct("Heatpump", [ac, solarBattery])).toBeNull();
+  });
+
+  it("falls back to a deal whose pipeline names no product", () => {
+    expect(dealForProduct("Heatpump", [ac, unnamed])?.dealId).toBe("unnamed");
+    expect(dealForProduct(null, [ac, unnamed])?.dealId).toBe("unnamed");
+  });
+
+  it("picks the furthest along of two deals for one product", () => {
+    const sold = deal({ dealId: "sold", sold: true, createdAt: at("2026-12-01T00:00:00Z") });
+    const open = deal({ dealId: "open", createdAt: at("2026-12-10T00:00:00Z") });
+    expect(dealForProduct("Heatpump", [open, sold])?.dealId).toBe("sold");
+    const newer = deal({ dealId: "newer", createdAt: at("2026-12-15T00:00:00Z") });
+    expect(dealForProduct("Heatpump", [open, newer])?.dealId).toBe("newer");
+  });
+});
 
 describe("creditexMilestones", () => {
   it("reaches nothing for a new lead", () => {
@@ -64,18 +126,20 @@ describe("creditexMilestones", () => {
     expect(m).toMatchObject({ at: NOW, estimated: true });
   });
 
-  it("sends the quote with the proposal, and the sale value and dates once won and installed", () => {
+  it("sends its deal's quote, sale value and dates", () => {
     const ms = creditexMilestones(
       outcome({
         callsConnected: 1,
         contactedAt: at("2026-12-01T03:00:00Z"),
-        dealStage: "Installed",
-        proposalSentAt: at("2026-12-04T00:00:00Z"),
-        quoteValue: 9800,
-        sold: true,
-        soldAt: at("2026-12-08T00:00:00Z"),
-        installedAt: at("2027-01-15T00:00:00Z"),
-        saleValue: 9650,
+        deal: deal({
+          stage: "Installed",
+          proposalSentAt: at("2026-12-04T00:00:00Z"),
+          quoteValue: 9800,
+          sold: true,
+          soldAt: at("2026-12-08T00:00:00Z"),
+          installedAt: at("2027-01-15T00:00:00Z"),
+          saleValue: 9650,
+        }),
       }),
       NOW,
     );
@@ -90,13 +154,15 @@ describe("creditexMilestones", () => {
     expect(ms[3]).toMatchObject({ amount: 9650, eventDate: at("2027-01-15T00:00:00Z") });
   });
 
-  it("is lost with the deal's reason, else its stage", () => {
+  it("is lost with its deal's reason, else the deal's stage", () => {
     const withReason = creditexMilestones(
       outcome({
-        dealStage: "Lost Customer",
-        lost: true,
-        lostAt: at("2026-12-03T00:00:00Z"),
-        lostReason: "Chose another provider",
+        deal: deal({
+          stage: "Lost Customer",
+          lost: true,
+          lostAt: at("2026-12-03T00:00:00Z"),
+          lostReason: "Chose another provider",
+        }),
       }),
       NOW,
     );
@@ -109,13 +175,15 @@ describe("creditexMilestones", () => {
       },
     ]);
     const stageOnly = creditexMilestones(
-      outcome({ dealStage: "Customer Cancelled", lost: true, lostAt: at("2026-12-03T00:00:00Z") }),
+      outcome({
+        deal: deal({ stage: "Customer Cancelled", lost: true, lostAt: at("2026-12-03T00:00:00Z") }),
+      }),
       NOW,
     );
     expect(stageOnly[0]!.reason).toBe("Customer Cancelled");
   });
 
-  it("is lost when the lead is disqualified", () => {
+  it("without a deal, is lost when the CRM lead is disqualified or lost", () => {
     const [m] = creditexMilestones(
       outcome({
         leadStage: "Disqualified",
@@ -129,14 +197,19 @@ describe("creditexMilestones", () => {
       reason: "Renting",
       partnerStatus: "Disqualified",
     });
+    const [lost] = creditexMilestones(outcome({ leadStage: "Lost" }), NOW);
+    expect(lost).toMatchObject({ signal: "CLOSED_LOST", reason: "Lost" });
   });
 
-  it("is never lost while the deal is sold", () => {
-    const ms = creditexMilestones(
-      outcome({ sold: true, soldAt: at("2026-12-08T00:00:00Z"), leadStage: "Disqualified" }),
+  it("with a deal, follows the deal even when the CRM lead is disqualified", () => {
+    const open = creditexMilestones(
+      outcome({
+        leadStage: "Disqualified",
+        deal: deal({ proposalSentAt: at("2026-12-04T00:00:00Z") }),
+      }),
       NOW,
     );
-    expect(codes(ms)).toEqual(["CLOSED_WON"]);
+    expect(codes(open)).toEqual(["PROPOSAL_SENT"]);
   });
 });
 
