@@ -26,6 +26,7 @@
     "@lim/destinations": "^0.1.0",
     "@lim/jobs": "^0.1.0",
     "@lim/notify": "^0.1.0",
+    "@lim/partners": "^0.1.0",
     "@lim/recordings": "^0.1.0",
     "@node-rs/argon2": "^2.2.2",
     "fastify": "^5.12.8",

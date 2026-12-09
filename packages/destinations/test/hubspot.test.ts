@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { DestinationError, type CanonicalLead, type DeliveryContext } from "@lim/core";
 import { HubSpotAdapter, hubSpotConfigSchema } from "../src/index.js";
+import { activitiesInterested } from "../src/hubspot/mapping.js";
 import { invalidProperties } from "../src/hubspot/client.js";
 import { FakeHubSpot } from "../../../test/fake-hubspot.js";
 
@@ -294,5 +295,20 @@ describe("invalidProperties", () => {
     expect(invalidProperties({ errors: [{ context: { propertyName: ["Bad Name!"] } }] })).toEqual(
       [],
     );
+  });
+});
+
+describe("activitiesInterested", () => {
+  it("maps products to the portal's Activities Interested options", () => {
+    expect(activitiesInterested("Heatpump")).toBe("Heat Pump Hot Water System");
+    expect(activitiesInterested("Heatpump;Aircon")).toBe("Heat Pump Hot Water System;HVAC System");
+    expect(activitiesInterested("Solar;Battery")).toBe("Solar PV;Battery");
+    expect(activitiesInterested("ev charger")).toBe("EV Charger");
+  });
+
+  it("leaves out products with no option, and is empty when none map", () => {
+    expect(activitiesInterested("Heatpump;Pool pump")).toBe("Heat Pump Hot Water System");
+    expect(activitiesInterested("Pool pump")).toBeNull();
+    expect(activitiesInterested(null)).toBeNull();
   });
 });

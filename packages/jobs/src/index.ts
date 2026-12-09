@@ -3,6 +3,7 @@ export {
   createBoss,
   ensureQueues,
   enqueueDelivery,
+  enqueuePartnerSignals,
   type DeliverLeadJob,
   type DeliveryRetryConfig,
 } from "./boss.js";

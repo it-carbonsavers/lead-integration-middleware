@@ -10,6 +10,10 @@
 
 Open the lead, read the delivery attempts, fix the cause, then **Retry delivery**.
 
+## Failed signals to Creditex
+
+Open the lead, read the **Signals to Creditex** card, fix the cause, then **Resend failed signals**. See the [Creditex README](../packages/partners/src/creditex/README.md).
+
 ## Recordings
 
 - **Not matched:** link the file to its lead from Consent Recordings → Recording files.

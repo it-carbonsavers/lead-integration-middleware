@@ -72,6 +72,23 @@ export async function enqueueDelivery(
   boss: PgBoss,
   trx: Transaction<never> | Transaction<any>, // eslint-disable-line @typescript-eslint/no-explicit-any
   job: DeliverLeadJob,
+  /** Seconds to wait before the first attempt (default: at once). */
+  startAfter?: number,
 ): Promise<string | null> {
-  return boss.send(QUEUES.deliverLead.name, job, { db: fromKysely(trx) });
+  return boss.send(QUEUES.deliverLead.name, job, {
+    db: fromKysely(trx),
+    ...(startAfter ? { startAfter } : {}),
+  });
+}
+
+/**
+ * Queues sending of a lead's pending partner signals. Pass the caller's transaction so the job
+ * exists only if the signals were stored.
+ */
+export async function enqueuePartnerSignals(
+  boss: PgBoss,
+  leadId: string,
+  trx?: Transaction<never> | Transaction<any>, // eslint-disable-line @typescript-eslint/no-explicit-any
+): Promise<string | null> {
+  return boss.send(QUEUES.sendPartnerSignals.name, { leadId }, trx ? { db: fromKysely(trx) } : {});
 }

@@ -99,6 +99,7 @@ export function leadProperties(lead: CanonicalLead, cfg: HubSpotConfig): Record<
     lim_agent_name: lead.agent?.name,
     lim_campaign: lead.campaign,
     lim_product_interest: lead.productInterest,
+    activities_interested: activitiesInterested(lead.productInterest),
     lim_energy_plan: lead.energyPlan,
     lim_consent_status: lead.consent.status,
     lim_verbal_consent: String(lead.consent.verbal),
@@ -107,6 +108,48 @@ export function leadProperties(lead: CanonicalLead, cfg: HubSpotConfig): Record<
     // like the others in HubSpot views and reports.
     ...generalLeadProperties(lead, a),
   });
+}
+
+/** Options of the portal's Activities Interested multi-select (internal values). */
+export const ACTIVITY_OPTIONS = [
+  "Heat Pump Hot Water System",
+  "HVAC System",
+  "Solar PV & Battery System",
+  "Space Conditioning",
+  "Water Heating",
+  "Space Heating",
+  "Home Energy Assessment",
+  "Appliances",
+  "Solar PV",
+  "Battery",
+  "EV Charger",
+] as const;
+
+/** Product names sent by lead sources, as Activities Interested options. */
+const ACTIVITY_FOR_PRODUCT: Record<string, (typeof ACTIVITY_OPTIONS)[number]> = {
+  heatpump: "Heat Pump Hot Water System",
+  "heat pump": "Heat Pump Hot Water System",
+  aircon: "HVAC System",
+  "air con": "HVAC System",
+  solar: "Solar PV",
+  battery: "Battery",
+};
+
+/**
+ * Activities Interested from the lead's products (";"-separated, as merged): each product mapped
+ * to its option, or kept when it already is one. Products with no option are left out (HubSpot
+ * rejects the whole Lead for a value that is not an option); null when none map.
+ */
+export function activitiesInterested(products: string | null): string | null {
+  if (!products) return null;
+  const picked = new Set<string>();
+  for (const raw of products.split(";")) {
+    const p = raw.trim().toLowerCase();
+    const option =
+      ACTIVITY_FOR_PRODUCT[p] ?? ACTIVITY_OPTIONS.find((o) => o.toLowerCase() === p) ?? null;
+    if (option) picked.add(option);
+  }
+  return picked.size ? [...picked].join(";") : null;
 }
 
 /**

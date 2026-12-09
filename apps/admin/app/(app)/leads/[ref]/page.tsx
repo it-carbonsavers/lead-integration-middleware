@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useState } from "react";
-import { ChevronDown, Eye, FileAudio, RefreshCw } from "lucide-react";
+import { ChevronDown, Eye, FileAudio, RefreshCw, Send } from "lucide-react";
 import { api } from "@/lib/api";
 import { can, isProvider, useMe } from "@/lib/me";
 import {
@@ -67,6 +67,37 @@ interface LeadDetail {
   }[];
   recordings: { id: string; original_filename: string; status: string; created_at: string }[];
   consent_workflow: WorkflowStep[];
+  submission: {
+    key: string;
+    leads: {
+      lead_ref: string;
+      external_lead_id: string;
+      product_interest: string | null;
+      status: string;
+      current: boolean;
+      same_crm_lead: boolean;
+    }[];
+  } | null;
+  /** Status signals sent to the lead's partner (Creditex), in sending order. */
+  signals: PartnerSignal[];
+}
+
+interface PartnerSignal {
+  id: string;
+  signal: string;
+  signal_time: string;
+  payload: {
+    partner_status?: string;
+    amount?: number;
+    event_date?: string;
+    reason?: string;
+    remarks?: string;
+  };
+  status: "pending" | "sent" | "failed";
+  attempts: number;
+  http_status: number | null;
+  last_error: string | null;
+  sent_at: string | null;
 }
 
 interface Revealed {
@@ -79,11 +110,17 @@ interface Revealed {
 const EVENT_LABEL: Record<string, string> = {
   received: "Lead received from source",
   possible_duplicate: "Flagged as a possible duplicate",
+  grouped: "Waiting to be sent with the rest of its submission",
+  late_in_group: "Its submission was already sent or stopped: sent on its own",
+  invalid_email_left_out: "The source sent an invalid email: lead kept without it",
+  consent_not_confirmed: "The source did not confirm consent (Consent_checker was false)",
+  released_from_group: "Its submission's first lead was not delivered: sent on its own",
   delivery_started: "Delivery to CRM started",
   delivered: "Delivered to CRM",
   delivery_retry_scheduled: "Delivery failed, retry scheduled",
   delivery_failed: "Delivery failed",
   retry_requested: "Retry requested by an administrator",
+  signal_resend_requested: "Resend of failed signals to Creditex requested by an administrator",
   consent_recording_matched: "Consent recording matched",
   consent_recording_overdue: "Consent recording overdue",
   consent_status_synced: "CRM updated with consent status",
@@ -100,6 +137,7 @@ export default function LeadDetailPage() {
   const [revealed, setRevealed] = useState<Revealed | null>(null);
   const [actionError, setActionError] = useState<unknown>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [signalMessage, setSignalMessage] = useState<string | null>(null);
   const [showTech, setShowTech] = useState(false);
 
   if (error && !data) return <ErrorBanner error={error} onRetry={reload} />;
@@ -158,6 +196,23 @@ export default function LeadDetailPage() {
       // keep the button busy until the new attempt shows, so it is not queued twice
       await new Promise((r) => setTimeout(r, 3000));
       await reload();
+    } catch (e) {
+      setActionError(e);
+    }
+  }
+
+  async function resend() {
+    setActionError(null);
+    try {
+      const { resent } = await api.post<{ resent: number }>(`/leads/${ref}/signals/resend`);
+      setSignalMessage(
+        `${resent} signal${resent === 1 ? "" : "s"} queued to send again. The list updates in a few seconds.`,
+      );
+      // keep the button busy until the send shows, so it is not queued twice
+      await new Promise((r) => setTimeout(r, 3000));
+      await reload();
+      // the list now shows each signal's status, so the notice has done its job
+      setSignalMessage(null);
     } catch (e) {
       setActionError(e);
     }
@@ -310,6 +365,17 @@ export default function LeadDetailPage() {
             </Card>
           )}
 
+          {d.signals.length > 0 && (
+            <SignalsCard
+              signals={d.signals}
+              refreshing={refreshing}
+              canResend={can(me, "leads.operate")}
+              onResend={resend}
+              message={signalMessage}
+              onCloseMessage={() => setSignalMessage(null)}
+            />
+          )}
+
           <Card title="Activity" loading={refreshing}>
             <ol className="relative space-y-4 border-l border-slate-200 pl-5">
               {d.events.map((e) => (
@@ -400,6 +466,8 @@ export default function LeadDetailPage() {
             />
           </Card>
 
+          {d.submission && <SubmissionCard submission={d.submission} />}
+
           {!isProvider(me) && Object.keys(d.destination_ids).length > 0 && (
             <div className="rounded-2xl border border-slate-200 bg-white shadow-sm">
               <button
@@ -430,5 +498,156 @@ export default function LeadDetailPage() {
         </div>
       </div>
     </>
+  );
+}
+
+const WAITING = ["received", "queued", "delivering", "retry_scheduled"];
+
+/** Leads from one multi-product form submission: sent to the CRM together, as one lead. */
+function SubmissionCard({ submission }: { submission: NonNullable<LeadDetail["submission"]> }) {
+  const { leads } = submission;
+  // Leads in the first lead's CRM lead (none when the first lead was not delivered).
+  const together = leads.filter((l) => l.same_crm_lead).length;
+  const anySent = leads.some((l) => l.status === "delivered");
+  const allWaiting = leads.every((l) => WAITING.includes(l.status));
+  const separately = (l: (typeof leads)[number]) =>
+    anySent && l.status === "delivered" && !l.same_crm_lead;
+  const summary =
+    together === leads.length
+      ? "Sent to HubSpot as one lead, with all the products below."
+      : together > 1
+        ? "Sent to HubSpot together as one lead, except any marked as sent separately."
+        : anySent
+          ? "Not sent as one lead: each delivered lead below went to HubSpot on its own."
+          : allWaiting
+            ? "These leads go to HubSpot together, as one lead."
+            : "Not in HubSpot yet: see each lead's status below.";
+  return (
+    <Card title="Same submission" description={`Submission ${submission.key}`}>
+      <p className="mb-3 text-sm text-slate-600">{summary}</p>
+      <ul className="divide-y divide-slate-100">
+        {leads.map((l) => (
+          <li
+            key={l.lead_ref}
+            className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-sm"
+          >
+            <span className="min-w-0">
+              {l.current ? (
+                <span className="font-medium text-slate-900">{l.external_lead_id} (this lead)</span>
+              ) : (
+                <Link className="font-medium hover:underline" href={`/leads/${l.lead_ref}`}>
+                  {l.external_lead_id}
+                </Link>
+              )}
+              <span className="text-slate-500"> · {l.product_interest ?? "—"}</span>
+            </span>
+            <span className="flex items-center gap-2">
+              {separately(l) && <StatusPill label="Sent separately" tone="amber" />}
+              <StatusPill status={l.status} />
+            </span>
+          </li>
+        ))}
+      </ul>
+    </Card>
+  );
+}
+
+const SIGNAL_LABEL: Record<string, string> = {
+  LEAD_ACCEPTED: "Lead accepted",
+  CONTACTED: "Contacted",
+  PROPOSAL_SENT: "Proposal sent",
+  CLOSED_WON: "Closed won",
+  INSTALLATION_COMPLETED: "Installation completed",
+  CLOSED_LOST: "Closed lost",
+};
+const money = new Intl.NumberFormat("en-AU", { style: "currency", currency: "AUD" });
+
+/** The status signals sent to Creditex for this Ref ID, and a way to send failed ones again. */
+function SignalsCard({
+  signals,
+  refreshing,
+  canResend,
+  onResend,
+  message,
+  onCloseMessage,
+}: {
+  signals: PartnerSignal[];
+  refreshing: boolean;
+  canResend: boolean;
+  onResend: () => Promise<void>;
+  /** Shown in the card, next to the button that caused it. */
+  message: string | null;
+  onCloseMessage: () => void;
+}) {
+  const failed = signals.filter((s) => s.status === "failed").length;
+  return (
+    <Card
+      title="Signals to Creditex"
+      loading={refreshing}
+      description="Status updates sent to the lead source, oldest first"
+      actions={
+        canResend && failed > 0 ? (
+          <Button size="sm" icon={Send} onClick={onResend}>
+            Resend failed signals
+          </Button>
+        ) : null
+      }
+    >
+      {message && (
+        <Notice tone="success" onClose={onCloseMessage}>
+          {message}
+        </Notice>
+      )}
+      {failed > 0 && (
+        <p className="mb-3 text-sm text-slate-600">
+          {failed === 1 ? "One signal was" : `${failed} signals were`} not received after every
+          retry. Resending sends the same update, with its original time.
+        </p>
+      )}
+      <ul className="divide-y divide-slate-100">
+        {signals.map((s) => {
+          const p = s.payload;
+          const facts = [
+            p.partner_status,
+            p.amount != null ? money.format(p.amount) : null,
+            p.event_date ? `on ${p.event_date}` : null,
+            p.reason ? `reason: ${p.reason}` : null,
+          ].filter(Boolean);
+          return (
+            <li key={s.id} className="py-2.5 text-sm">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-slate-900">
+                  <span className="font-medium">{SIGNAL_LABEL[s.signal] ?? s.signal}</span>
+                  <span className="text-slate-500"> · {fmtDate(s.signal_time)}</span>
+                </span>
+                <span className="flex items-center gap-2">
+                  {s.status === "failed" && s.http_status !== null && (
+                    <span className="text-xs text-slate-500">HTTP {s.http_status}</span>
+                  )}
+                  <StatusPill
+                    label={
+                      s.status === "sent" ? "Sent" : s.status === "failed" ? "Failed" : "Waiting"
+                    }
+                    tone={s.status === "sent" ? "green" : s.status === "failed" ? "red" : "blue"}
+                  />
+                </span>
+              </div>
+              {facts.length > 0 && (
+                <div className="mt-0.5 text-xs text-slate-500">{facts.join(" · ")}</div>
+              )}
+              {p.remarks && <div className="mt-0.5 text-xs text-slate-500">{p.remarks}</div>}
+              {s.status !== "sent" && s.last_error && (
+                <div className="mt-0.5 text-xs text-red-600">
+                  Last try: {s.last_error} ({s.attempts} attempt{s.attempts === 1 ? "" : "s"})
+                </div>
+              )}
+              {s.sent_at && s.status === "sent" && (
+                <div className="mt-0.5 text-xs text-slate-400">Sent {fmtDate(s.sent_at)}</div>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </Card>
   );
 }

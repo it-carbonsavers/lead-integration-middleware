@@ -18,7 +18,8 @@ export interface CanonicalLead {
     phone: string;
     email: string | null;
     address: {
-      line1: string;
+      /** Missing when only the postcode is known (partner leads). */
+      line1?: string;
       line2?: string;
       city?: string;
       state?: string;
