@@ -58,6 +58,8 @@ interface LeadDetail {
   destination_ids: Record<string, string>;
   possible_duplicate: boolean;
   possible_duplicate_of: string | null;
+  recreated_of: string | null;
+  hubspot_created_by: string | null;
   events: { id: string; created_at: string; type: string }[];
   attempts: {
     attempt_no: number;
@@ -186,6 +188,17 @@ export default function LeadDetailPage() {
       {message && (
         <Notice tone="success" onClose={() => setMessage(null)}>
           {message}
+        </Notice>
+      )}
+      {d.recreated_of && (
+        <Notice tone="warning">
+          Re-created in HubSpot
+          {d.hubspot_created_by ? <> by &ldquo;{d.hubspot_created_by}&rdquo;</> : null} for a
+          customer who already had{" "}
+          <Link className="font-medium underline" href={`/leads/${d.recreated_of}`}>
+            a lead from this source
+          </Link>
+          . It is not counted as a new lead in lists or reports.
         </Notice>
       )}
       {d.possible_duplicate && (

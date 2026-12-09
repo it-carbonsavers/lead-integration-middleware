@@ -55,6 +55,7 @@ export async function adminLeadRoutes(app: FastifyInstance, opts: AdminRouteOpti
     qb
       .leftJoin("agents", "agents.id", "leads.agent_id")
       .leftJoin("leads as dup", "dup.id", "leads.possible_duplicate_of")
+      .leftJoin("leads as orig", "orig.id", "leads.recreated_of")
       .select([
         "leads.lead_ref",
         "leads.external_lead_id",
@@ -69,6 +70,7 @@ export async function adminLeadRoutes(app: FastifyInstance, opts: AdminRouteOpti
         "leads.consent_status",
         "leads.origin",
         "dup.lead_ref as possible_duplicate_of",
+        "orig.lead_ref as recreated_of",
         "leads.transferred_at",
         "leads.received_at",
         "leads.delivered_at",
@@ -316,6 +318,7 @@ export async function adminLeadRoutes(app: FastifyInstance, opts: AdminRouteOpti
         agent,
         destination,
         duplicateOf,
+        recreatedOf,
         duplicates,
         events,
         attempts,
@@ -341,6 +344,13 @@ export async function adminLeadRoutes(app: FastifyInstance, opts: AdminRouteOpti
               .selectFrom("leads")
               .select("lead_ref")
               .where("id", "=", lead.possible_duplicate_of)
+              .executeTakeFirst()
+          : undefined,
+        lead.recreated_of
+          ? db
+              .selectFrom("leads")
+              .select("lead_ref")
+              .where("id", "=", lead.recreated_of)
               .executeTakeFirst()
           : undefined,
         db
@@ -448,6 +458,10 @@ export async function adminLeadRoutes(app: FastifyInstance, opts: AdminRouteOpti
         destination: destination ?? null,
         destination_ids: lead.destination_ids,
         possible_duplicate_of: duplicateOf?.lead_ref ?? null,
+        /** Re-created by a HubSpot workflow for a customer who already had this lead: not counted. */
+        recreated_of: recreatedOf?.lead_ref ?? null,
+        /** What created this lead in HubSpot (imported leads): a workflow name or record source. */
+        hubspot_created_by: lead.hubspot_created_by,
         duplicates_of_this: duplicates.map((d) => d.lead_ref),
         retention_until: lead.retention_until,
         events,
@@ -468,6 +482,7 @@ export async function adminLeadRoutes(app: FastifyInstance, opts: AdminRouteOpti
         destination_ids: {},
         possible_duplicate: detail.possible_duplicate_of !== null,
         possible_duplicate_of: null,
+        hubspot_created_by: null,
         duplicates_of_this: [],
         events: detail.events.map((e) => ({ ...e, detail: {} })),
         attempts: detail.attempts.map((a) => ({
