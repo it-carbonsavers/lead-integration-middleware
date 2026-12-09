@@ -44,6 +44,11 @@ export const leadFilterSchema = z.object({
   duplicate: z.enum(["true", "false"]).optional(),
   /** How the lead arrived: provider API, portal form, or read from HubSpot. */
   origin: z.enum(["api", "portal", "hubspot_import"]).optional(),
+  /**
+   * HubSpot Leads re-created by the portal's workflows for a customer who already had a lead.
+   * Hidden unless asked for, so lists, counts and reports count each customer's lead once.
+   */
+  recreated: z.enum(["hide", "show", "only"]).optional(),
   q: z.string().trim().max(200).optional(),
 });
 export type LeadFilter = z.infer<typeof leadFilterSchema>;
@@ -80,6 +85,8 @@ export function applyLeadFilters(
   if (f.duplicate === "true") qb = qb.where("leads.possible_duplicate_of", "is not", null);
   if (f.duplicate === "false") qb = qb.where("leads.possible_duplicate_of", "is", null);
   if (f.origin) qb = qb.where("leads.origin", "=", f.origin);
+  if (f.recreated === "only") qb = qb.where("leads.recreated_of", "is not", null);
+  else if (f.recreated !== "show") qb = qb.where("leads.recreated_of", "is", null);
 
   const q = f.q;
   if (q) {

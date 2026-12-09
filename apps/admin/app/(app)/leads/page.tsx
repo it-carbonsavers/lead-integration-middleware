@@ -70,7 +70,17 @@ function LeadsTable() {
   const group = (params.get("group") as Group) ?? "all";
   const page = Number(params.get("page") ?? "1");
   const apiQs = new URLSearchParams();
-  for (const k of ["q", "from", "to", "platform", "agent", "consent", "duplicate", "origin"]) {
+  for (const k of [
+    "q",
+    "from",
+    "to",
+    "platform",
+    "agent",
+    "consent",
+    "duplicate",
+    "origin",
+    "recreated",
+  ]) {
     const v = params.get(k);
     if (v) apiQs.set(k, v);
   }
@@ -96,6 +106,7 @@ function LeadsTable() {
     "consent",
     "duplicate",
     "origin",
+    "recreated",
     "status",
   ].filter((k) => params.get(k));
   const exportQs = new URLSearchParams(qs);
@@ -201,6 +212,17 @@ function LeadsTable() {
               <option value="portal">Portal form</option>
               {!isProvider(me) && <option value="hubspot_import">Read from HubSpot</option>}
             </Select>
+            {!isProvider(me) && (
+              <Select
+                value={params.get("recreated") ?? ""}
+                onChange={(e) => set({ recreated: e.target.value || null })}
+                aria-label="Re-created in HubSpot"
+              >
+                <option value="">Re-created in HubSpot: hidden</option>
+                <option value="show">Re-created in HubSpot: shown</option>
+                <option value="only">Re-created in HubSpot only</option>
+              </Select>
+            )}
           </div>
           {active.length > 0 && (
             <button
@@ -263,6 +285,9 @@ function LeadsTable() {
                     {l.origin === "portal" && <span className="ml-2">· entered in portal</span>}
                     {l.possible_duplicate && (
                       <span className="ml-2 text-amber-700">· possible duplicate</span>
+                    )}
+                    {l.recreated_of && (
+                      <span className="ml-2 text-amber-700">· re-created in HubSpot</span>
                     )}
                   </div>
                 </Td>

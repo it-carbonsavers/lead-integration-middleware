@@ -145,6 +145,20 @@ export const envSchema = z
         }
       }, "must be a valid regular expression")
       .default("assessment|installation"),
+    /**
+     * HubSpot workflows that create a source's own Leads (comma separated). Another Lead imported
+     * for a customer who already has a lead from the source, created by anything else (a
+     * retargeting or stale-deal workflow, a user...), is a re-created copy and is not counted.
+     */
+    HUBSPOT_INTAKE_WORKFLOWS: z
+      .string()
+      .default("Lead Generation")
+      .transform((v) =>
+        v
+          .split(",")
+          .map((w) => w.trim())
+          .filter(Boolean),
+      ),
     // --- Consent recordings and SFTP (Phase 5) -----------------------------------
     /** Absolute directory for encrypted recording files (local stand-in for private object storage). */
     RECORDING_STORAGE_DIR: absolutePath.optional(),
