@@ -33,7 +33,8 @@ curl -s -X POST "http://localhost:3000/partners/creditex/leads?key=$CREDITEX_WEB
 
 - Every lead is stored under the lead source whose code is `CREDITEX_PLATFORM_CODE`.
 - `CrediteX_Ref_ID` is the lead's source reference. Creditex resends failed leads by hand, so the
-  same Ref ID again answers 200 and changes nothing.
+  same Ref ID again answers 200 and changes nothing. Like Creditex's own lookup, it ignores spaces
+  and letter case: Ref IDs and Submission IDs are stored without spaces, in upper case.
 - `Products_Selected` holds one product: `Heatpump`, `Aircon`, `Solar` or `Battery`. Another value
   is kept as sent and logged.
 - The product fills the HubSpot Lead's **Activities Interested**: Heatpump as "Heat Pump Hot Water
@@ -42,6 +43,8 @@ curl -s -X POST "http://localhost:3000/partners/creditex/leads?key=$CREDITEX_WEB
 - All 17 fields must be present (empty values as `""`). The lead is kept whenever it can still be
   worked: it needs a first name (or full name), a phone or mobile number, and a product. The state
   is worked out from the postcode when it is missing.
+- An invalid email doesn't stop the lead: it is kept without the email. `Consent_checker: false`
+  is kept too. Both are shown in the lead's activity so staff can follow up.
 - Creditex can't send an auth header, so the URL carries a secret key. A wrong or missing key
   answers 401 and nothing is stored. The key stays out of our request logs. Adding Creditex's IP
   ranges to the lead source refuses everyone else as well.

@@ -112,6 +112,8 @@ const EVENT_LABEL: Record<string, string> = {
   possible_duplicate: "Flagged as a possible duplicate",
   grouped: "Waiting to be sent with the rest of its submission",
   late_in_group: "Its submission was already sent or stopped: sent on its own",
+  invalid_email_left_out: "The source sent an invalid email: lead kept without it",
+  consent_not_confirmed: "The source did not confirm consent (Consent_checker was false)",
   released_from_group: "Its submission's first lead was not delivered: sent on its own",
   delivery_started: "Delivery to CRM started",
   delivered: "Delivered to CRM",
@@ -499,22 +501,30 @@ export default function LeadDetailPage() {
   );
 }
 
+const WAITING = ["received", "queued", "delivering", "retry_scheduled"];
+
 /** Leads from one multi-product form submission: sent to the CRM together, as one lead. */
 function SubmissionCard({ submission }: { submission: NonNullable<LeadDetail["submission"]> }) {
   const { leads } = submission;
-  const sentTogether = leads.every((l) => l.same_crm_lead);
+  // Leads in the first lead's CRM lead (none when the first lead was not delivered).
+  const together = leads.filter((l) => l.same_crm_lead).length;
   const anySent = leads.some((l) => l.status === "delivered");
+  const allWaiting = leads.every((l) => WAITING.includes(l.status));
   const separately = (l: (typeof leads)[number]) =>
     anySent && l.status === "delivered" && !l.same_crm_lead;
+  const summary =
+    together === leads.length
+      ? "Sent to HubSpot as one lead, with all the products below."
+      : together > 1
+        ? "Sent to HubSpot together as one lead, except any marked as sent separately."
+        : anySent
+          ? "Not sent as one lead: each delivered lead below went to HubSpot on its own."
+          : allWaiting
+            ? "These leads go to HubSpot together, as one lead."
+            : "Not in HubSpot yet: see each lead's status below.";
   return (
     <Card title="Same submission" description={`Submission ${submission.key}`}>
-      <p className="mb-3 text-sm text-slate-600">
-        {sentTogether
-          ? "Sent to HubSpot as one lead, with all the products below."
-          : anySent
-            ? "Sent to HubSpot together as one lead, except any marked as sent separately."
-            : "These leads go to HubSpot together, as one lead."}
-      </p>
+      <p className="mb-3 text-sm text-slate-600">{summary}</p>
       <ul className="divide-y divide-slate-100">
         {leads.map((l) => (
           <li

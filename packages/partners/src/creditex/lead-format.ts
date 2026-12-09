@@ -35,6 +35,11 @@ export type CreditexProduct = (typeof CREDITEX_PRODUCTS)[number];
 
 const textField = z.string().max(500);
 
+/** A Creditex id in one form: no spaces, upper case. */
+function refForm(v: string): string {
+  return v.replace(/\s+/g, "").toUpperCase();
+}
+
 const creditexLeadSchema = z.object({
   First_Name: textField,
   Last_Name: textField,
@@ -49,12 +54,19 @@ const creditexLeadSchema = z.object({
   Zip_Code: textField,
   Country: textField,
   Products_Selected: z.array(z.string().max(100)).length(1),
+  // Creditex looks Ref IDs up ignoring spaces and letter case, so they are stored in one form:
+  // no spaces, upper case (e.g. "cx-12 34" is CX-1234), and only the characters other sources'
+  // external lead ids allow.
   CrediteX_Ref_ID: z
     .string()
-    .trim()
-    .max(100)
-    .regex(/^CX-\S+$/, { message: "must start with CX- and have no spaces" }),
-  Submission_ID: z.string().trim().max(100),
+    .transform(refForm)
+    .pipe(
+      z
+        .string()
+        .max(100)
+        .regex(/^CX-[A-Z0-9._:/-]+$/, { message: "must start with CX- (letters, digits, ._:/-)" }),
+    ),
+  Submission_ID: z.string().transform(refForm).pipe(z.string().max(100)),
   Consent_checker: z.union([z.boolean(), z.enum(["true", "false"]).transform((v) => v === "true")]),
   Original_Lead_Creation_Date_and_Time: z.union([z.literal(""), z.iso.datetime({ offset: true })]),
 });
@@ -67,7 +79,15 @@ export interface CreditexLead {
   product: string;
   /** False when the product is not one of CREDITEX_PRODUCTS (kept, and logged by the caller). */
   knownProduct: boolean;
+  /**
+   * The lead is kept, but staff should know (shown in its activity):
+   *   invalid_email_left_out  the email was not a valid address, so the lead was kept without it
+   *   consent_not_confirmed   Consent_checker was false (Creditex sends true for every lead)
+   */
+  warnings: CreditexWarning[];
 }
+
+export type CreditexWarning = "invalid_email_left_out" | "consent_not_confirmed";
 
 export type CreditexResult =
   { ok: true; value: CreditexLead } | { ok: false; errors: FieldError[] };
@@ -171,10 +191,14 @@ export function normaliseCreditexLead(
   const phone = toE164(c(f.Phone), opts.defaultPhoneRegion) ?? mobile;
   if (!phone) errors.push({ path: "Phone", code: "invalid_phone" });
 
-  const email = c(f.Email).toLowerCase();
-  if (email && !z.email().max(254).safeParse(email).success) {
-    errors.push({ path: "Email", code: "invalid_email" });
-  }
+  // A bad email doesn't stop the lead being worked (the phone is there), and Creditex doesn't
+  // resend: keep the lead without it, and say so.
+  const warnings: CreditexWarning[] = [];
+  const emailRaw = c(f.Email).toLowerCase();
+  const emailValid = !emailRaw || z.email().max(254).safeParse(emailRaw).success;
+  const email = emailValid ? emailRaw : "";
+  if (!emailValid) warnings.push("invalid_email_left_out");
+  if (!f.Consent_checker) warnings.push("consent_not_confirmed");
 
   const postcode = c(f.Zip_Code);
   if (postcode && !/^[A-Za-z0-9 -]{3,10}$/.test(postcode)) {
@@ -225,6 +249,7 @@ export function normaliseCreditexLead(
       groupKey,
       product: known ?? product,
       knownProduct: known !== undefined,
+      warnings,
       lead: {
         external_lead_id: f.CrediteX_Ref_ID,
         transferred_at: now.toISOString(),

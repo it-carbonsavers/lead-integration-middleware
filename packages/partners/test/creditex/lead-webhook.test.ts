@@ -433,6 +433,26 @@ describe("POST /partners/creditex/leads", () => {
     }
   });
 
+  it("treats a Ref ID resent in another letter case or with spaces as the same lead", async () => {
+    const lead = creditexLead({ CrediteX_Ref_ID: "CX-CASE01" });
+    const first = await post(lead);
+    expect(first.statusCode).toBe(200);
+    const again = await post({ ...lead, CrediteX_Ref_ID: "cx-case 01" });
+    expect(again.statusCode).toBe(200);
+    expect(again.json()).toMatchObject({ lead_ref: first.json().lead_ref, duplicate: true });
+  });
+
+  it("keeps a lead with a bad email or unconfirmed consent, and shows why in its activity", async () => {
+    const res = await post(creditexLead({ Email: "sam@example", Consent_checker: false }));
+    expect(res.statusCode).toBe(200);
+    const row = await leadRow(res.json().external_lead_id);
+    expect((await eventsOf(row.id)).map((e) => e.type)).toEqual([
+      "received",
+      "invalid_email_left_out",
+      "consent_not_confirmed",
+    ]);
+  });
+
   it("refuses a lead without the right key in the URL, and stores nothing", async () => {
     const lead = creditexLead();
     const send = (url: string) =>

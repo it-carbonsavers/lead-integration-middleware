@@ -175,7 +175,13 @@ export async function creditexRoutes(
       });
       throw problems.validation(result.errors);
     }
-    const { lead, groupKey, product, knownProduct } = result.value;
+    const { lead, groupKey, product, knownProduct, warnings } = result.value;
+    if (warnings.length) {
+      request.log.warn(
+        { ref: lead.external_lead_id, warnings },
+        "Creditex lead kept with warnings",
+      );
+    }
     if (!knownProduct) {
       request.log.warn(
         { ref: lead.external_lead_id, product },
@@ -200,6 +206,18 @@ export async function creditexRoutes(
         acceptedHttpStatus: 200,
       });
       if (!stored.created) return { stored, join };
+      // Kept despite something staff should see: shown in the lead's activity.
+      for (const warning of warnings) {
+        await trx
+          .insertInto("lead_events")
+          .values({
+            lead_id: stored.leadId,
+            type: warning,
+            actor_type: "system",
+            detail: JSON.stringify({ source: "creditex" }),
+          })
+          .execute();
+      }
 
       if (join.role === "first") {
         const wait = groupKey ? config.CREDITEX_GROUP_WAIT_SECONDS : undefined;

@@ -129,7 +129,7 @@ describe("normaliseCreditexLead", () => {
     expect(errors(sampleCreditexLead({ CrediteX_Ref_ID: "123456" }))[0]!.path).toBe(
       "CrediteX_Ref_ID",
     );
-    expect(errors(sampleCreditexLead({ CrediteX_Ref_ID: "CX-12 34" }))[0]!.path).toBe(
+    expect(errors(sampleCreditexLead({ CrediteX_Ref_ID: 'CX-<a>"#' }))[0]!.path).toBe(
       "CrediteX_Ref_ID",
     );
     expect(errors(sampleCreditexLead({ Products_Selected: [] }))[0]!.path).toBe(
@@ -143,15 +143,36 @@ describe("normaliseCreditexLead", () => {
     ).toBe("Original_Lead_Creation_Date_and_Time");
   });
 
-  it("rejects a lead that cannot be worked: no name, no valid phone, a malformed email", () => {
+  it("stores Ref IDs and Submission IDs without spaces, in upper case", () => {
+    const v = ok(
+      sampleCreditexLead({ CrediteX_Ref_ID: " cx-12 34ab ", Submission_ID: "cx-12 34" }),
+    );
+    expect(v.lead.external_lead_id).toBe("CX-1234AB");
+    expect(v.groupKey).toBe("CX-1234");
+  });
+
+  it("keeps a lead with a malformed email, without the email, and warns", () => {
+    const v = ok(sampleCreditexLead({ Email: "sam@example" }));
+    expect(v.lead.customer).not.toHaveProperty("email");
+    expect(v.warnings).toEqual(["invalid_email_left_out"]);
+    expect(ok(sampleCreditexLead()).warnings).toEqual([]);
+  });
+
+  it("keeps a lead whose consent is not confirmed, and warns", () => {
+    const v = ok(sampleCreditexLead({ Consent_checker: false }));
+    expect(v.warnings).toEqual(["consent_not_confirmed"]);
+    expect(v.lead.extra).toMatchObject({ creditex_consent: false });
+    expect(ok(sampleCreditexLead({ Consent_checker: "false" })).warnings).toEqual([
+      "consent_not_confirmed",
+    ]);
+  });
+
+  it("rejects a lead that cannot be worked: no name, no valid phone", () => {
     expect(errors(sampleCreditexLead({ First_Name: "", Last_Name: "", Full_Name: "" }))).toEqual([
       { path: "First_Name", code: "required" },
     ]);
     expect(errors(sampleCreditexLead({ Phone: "12", Mobile: "" }))).toEqual([
       { path: "Phone", code: "invalid_phone" },
-    ]);
-    expect(errors(sampleCreditexLead({ Email: "not-an-email" }))).toEqual([
-      { path: "Email", code: "invalid_email" },
     ]);
   });
 
