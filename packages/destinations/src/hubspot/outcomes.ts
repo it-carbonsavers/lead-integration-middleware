@@ -82,6 +82,18 @@ export interface CompanyLead {
   createdAt: Date;
   /** Set when the lead was created by this system (it is already tracked). */
   limLeadRef: string | null;
+  /** What created the Lead in HubSpot: a workflow name, or its record source (CRM_UI, IMPORT...). */
+  createdBy: string | null;
+}
+
+const SOURCE_PROPS = ["hs_object_source", "hs_object_source_detail_1"];
+
+/** A workflow's name when a workflow created the record, else HubSpot's record source. */
+function createdByOf(p: Record<string, string | null | undefined>): string | null {
+  const source = text(p["hs_object_source"]);
+  const detail = text(p["hs_object_source_detail_1"]);
+  if (source === "AUTOMATION_PLATFORM") return detail ?? source;
+  return source;
 }
 
 /** The contact details of a HubSpot contact (for leads imported from HubSpot). */
@@ -284,7 +296,7 @@ export class HubSpotOutcomeReader {
               ],
             },
           ],
-          properties: ["hs_createdate", "lim_lead_ref"],
+          properties: ["hs_createdate", "lim_lead_ref", ...SOURCE_PROPS],
           sorts: [{ propertyName: "hs_createdate", direction: "ASCENDING" }],
           limit: pageSize,
           ...(after ? { after } : {}),
@@ -302,6 +314,7 @@ export class HubSpotOutcomeReader {
             contactId: null,
             createdAt,
             limLeadRef: text(o.properties["lim_lead_ref"]),
+            createdBy: createdByOf(o.properties),
           });
         }
         after = page.paging?.next?.after;
@@ -387,6 +400,13 @@ export class HubSpotOutcomeReader {
   }
 
   /** Contact details for these contact ids (read-only batch read). Missing contacts are left out. */
+  /** What created each Lead (see CompanyLead.createdBy). Leads HubSpot no longer has are left out. */
+  async readLeadCreators(leadIds: string[]): Promise<Map<string, string | null>> {
+    this.client.guard();
+    const leads = await this.batchRead("leads", leadIds, SOURCE_PROPS);
+    return new Map([...leads].map(([id, o]) => [id, createdByOf(o.properties)]));
+  }
+
   async readContacts(contactIds: string[]): Promise<Map<string, ContactDetails>> {
     this.client.guard();
     const out = new Map<string, ContactDetails>();

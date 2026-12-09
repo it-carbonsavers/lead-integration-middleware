@@ -390,3 +390,43 @@ describe("POST /admin/v1/leads (New lead form)", () => {
     expect(res.json().detail).toBe("Platform is suspended");
   });
 });
+
+describe("leads re-created in HubSpot", () => {
+  it("are left out of lists, counts and reports unless asked for, and say so on the lead", async () => {
+    const original = (await apiSubmit(lead())).json().lead_ref as string;
+    const copy = (await apiSubmit(lead())).json().lead_ref as string;
+    const orig = await leadRow(original);
+    await t.db
+      .updateTable("leads")
+      .set({ recreated_of: orig.id, hubspot_created_by: "Create Leads for Stale HW Deals" })
+      .where("lead_ref", "=", copy)
+      .execute();
+
+    const refs = async (client: Client, qs: string) =>
+      (await client.get(`/leads?platform=PRVA&pageSize=100${qs}`)).json().items as {
+        lead_ref: string;
+        recreated_of: string | null;
+      }[];
+    const hidden = await refs(staff, "");
+    expect(hidden.map((l) => l.lead_ref)).toContain(original);
+    expect(hidden.map((l) => l.lead_ref)).not.toContain(copy);
+    // The source's own users never see the copy in their list either.
+    expect((await refs(providerA, "")).map((l) => l.lead_ref)).not.toContain(copy);
+    expect((await refs(staff, "&recreated=show")).find((l) => l.lead_ref === copy)).toMatchObject({
+      recreated_of: original,
+    });
+    expect((await refs(staff, "&recreated=only")).map((l) => l.lead_ref)).toEqual([copy]);
+
+    // Reports count each customer's lead once: the copy is never in them.
+    const all = (await staff.get("/leads?platform=PRVA&pageSize=1&recreated=show")).json().total;
+    const report = (await staff.get("/reports/summary?platform=PRVA")).json();
+    expect(report.totals.leads).toBe(all - 1);
+
+    const detail = (await staff.get(`/leads/${copy}`)).json();
+    expect(detail).toMatchObject({
+      recreated_of: original,
+      hubspot_created_by: "Create Leads for Stale HW Deals",
+    });
+    expect((await providerA.get(`/leads/${copy}`)).json().hubspot_created_by).toBeNull();
+  });
+});

@@ -26,6 +26,7 @@ import * as m0017 from "./migrations/0017_notifications.js";
 import * as m0018 from "./migrations/0018_notification_settings.js";
 import * as m0019 from "./migrations/0019_sale_install_dates.js";
 import * as m0020 from "./migrations/0020_portal_lead_entry.js";
+import * as m0025 from "./migrations/0025_recreated_hubspot_leads.js";
 
 export const MIGRATIONS: Record<string, Migration> = {
   "0001_foundation": m0001,
@@ -48,6 +49,7 @@ export const MIGRATIONS: Record<string, Migration> = {
   "0018_notification_settings": m0018,
   "0019_sale_install_dates": m0019,
   "0020_portal_lead_entry": m0020,
+  "0025_recreated_hubspot_leads": m0025,
 };
 
 const TABLE = "schema_migrations";
@@ -59,6 +61,9 @@ function migrator(db: Kysely<any>): Migrator {
     provider: { getMigrations: async () => MIGRATIONS },
     migrationTableName: TABLE,
     migrationLockTableName: LOCK_TABLE,
+    // Releases can reach production in a different order from development (a fix shipped
+    // before an earlier feature), so a migration older than ones already run is still applied.
+    allowUnorderedMigrations: true,
   });
 }
 

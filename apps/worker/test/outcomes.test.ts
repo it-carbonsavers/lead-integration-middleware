@@ -10,6 +10,7 @@ import {
   type Actor,
 } from "@lim/db";
 import { runOutcomeSync } from "../src/handlers/outcomes.js";
+import { markRecreated } from "../src/handlers/hubspot-import.js";
 import { createTestDatabase, testConfig, type TestDatabase } from "../../../test/helpers.js";
 import { FakeHubSpotCrm } from "../../../test/fake-hubspot-crm.js";
 
@@ -401,7 +402,13 @@ describe("importing existing HubSpot leads for a source", () => {
     fake.contactDeals.set("9010", ["950"]);
 
     const r = await runOutcomeSync(deps(fake));
-    expect(r.imported).toContainEqual({ platform: code, found: 2, added: 2, detailsUpdated: 1 });
+    expect(r.imported).toContainEqual({
+      platform: code,
+      found: 2,
+      added: 2,
+      detailsUpdated: 1,
+      recreated: 0,
+    });
 
     const rows = await t.db
       .selectFrom("leads")
@@ -466,6 +473,7 @@ describe("importing existing HubSpot leads for a source", () => {
       added: 0,
       // Details were copied on the first run; they are not read again.
       detailsUpdated: 0,
+      recreated: 0,
     });
 
     // A new lead of this company in HubSpot is added on the next run.
@@ -476,6 +484,90 @@ describe("importing existing HubSpot leads for a source", () => {
       found: 2,
       added: 1,
       detailsUpdated: 0,
+      recreated: 0,
     });
+  });
+
+  it("marks Leads the portal's workflows re-created for a customer who already had one", async () => {
+    const code = "IMP02";
+    const p = await createPlatform(
+      t.db,
+      { organisationId: orgId, code, displayName: "Recreated", rateLimitPerMin: 100 },
+      actor,
+    );
+    await t.db
+      .updateTable("platforms")
+      .set({ destination_id: hubspotId, hubspot_lead_company: "Recreated Co" })
+      .where("id", "=", p.id)
+      .execute();
+
+    const fake = new FakeHubSpotCrm();
+    const add = (id: string, daysAgo: number, contact: string, source: string, detail?: string) => {
+      fake.leads.set(id, {
+        lead_company: "Recreated Co",
+        hs_createdate: new Date(Date.now() - daysAgo * 86_400_000).toISOString(),
+        hs_object_source: source,
+        ...(detail ? { hs_object_source_detail_1: detail } : {}),
+      });
+      fake.leadContacts.set(id, [contact]);
+    };
+    const WF = "AUTOMATION_PLATFORM";
+    add("921", 10, "9210", WF, "Lead Generation"); // the source's lead
+    add("922", 8, "9210", WF, "Create Leads for Stale HW Deals"); // re-created
+    add("923", 6, "9210", WF, "A workflow added later"); // re-created: any other workflow
+    add("924", 5, "9210", "CRM_UI"); // re-created by a user
+    add("925", 4, "9210", WF, "lead generation"); // the customer came in again: counts
+    add("926", 3, "9220", WF, "Create Leads for Stale HW Deals"); // first lead of its customer
+    add("927", 2, "9230", WF, "Lead Generation");
+
+    const r = await runOutcomeSync(deps(fake));
+    expect(r.imported).toContainEqual(
+      expect.objectContaining({ platform: code, added: 7, recreated: 3 }),
+    );
+    const rows = async () =>
+      Object.fromEntries(
+        (
+          await t.db
+            .selectFrom("leads")
+            .leftJoin("leads as o", "o.id", "leads.recreated_of")
+            .select([
+              "leads.external_lead_id",
+              "o.external_lead_id as of",
+              "leads.hubspot_created_by",
+            ])
+            .where("leads.platform_id", "=", p.id)
+            .execute()
+        ).map((l) => [l.external_lead_id, { of: l.of, by: l.hubspot_created_by }]),
+      );
+    expect(await rows()).toEqual({
+      "HS-921": { of: null, by: "Lead Generation" },
+      "HS-922": { of: "HS-921", by: "Create Leads for Stale HW Deals" },
+      "HS-923": { of: "HS-921", by: "A workflow added later" },
+      "HS-924": { of: "HS-921", by: "CRM_UI" },
+      "HS-925": { of: null, by: "lead generation" },
+      "HS-926": { of: null, by: "Create Leads for Stale HW Deals" },
+      "HS-927": { of: null, by: "Lead Generation" },
+    });
+
+    // Leads imported before the creator was kept are read again from HubSpot and marked.
+    await t.db
+      .updateTable("leads")
+      .set({ hubspot_created_by: null, recreated_of: null })
+      .where("platform_id", "=", p.id)
+      .execute();
+    const again = await runOutcomeSync(deps(fake));
+    expect(again.imported).toContainEqual(
+      expect.objectContaining({ platform: code, added: 0, recreated: 3 }),
+    );
+    expect((await rows())["HS-922"]).toEqual({
+      of: "HS-921",
+      by: "Create Leads for Stale HW Deals",
+    });
+
+    // Naming another intake workflow corrects leads already marked.
+    expect(
+      await markRecreated(t.db, p.id, ["Lead Generation", "Create Leads for Stale HW Deals"]),
+    ).toBe(1);
+    expect((await rows())["HS-922"]?.of).toBeNull();
   });
 });
