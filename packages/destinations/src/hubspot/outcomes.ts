@@ -9,7 +9,7 @@
  *     lead was received. Older deals of returning customers are never credited.
  *  2. (applied by the reports) report by the date the lead was received.
  *  3. A sale is a deal in an Assessments or Installations pipeline, or one with a sale_date (or
- *     installation_date) filled in, not the "won" flag, unless the deal fell through (a cancelled,
+ *     the deal reached an installation-completed stage), not the "won" flag, unless the deal fell through (a cancelled,
  *     lost or does-not-qualify stage, or closed lost). The sale date is sale_date when set.
  *     Sale value: total_amount, falling back to amount when it is empty.
  */
@@ -21,6 +21,8 @@ export interface OutcomeLookup {
   hubspotLeadId: string;
   contactId: string | null;
   receivedAt: Date;
+  /** Also read when the first connected call happened (an extra read, only when needed). */
+  wantContactedAt?: boolean;
 }
 
 export interface DealOutcome {
@@ -32,6 +34,8 @@ export interface DealOutcome {
   proposalStatus: string | null;
   lost: boolean;
   lostReason: string | null;
+  /** When the deal entered its current (fallen-through) stage, else its close date. */
+  lostAt: Date | null;
   sold: boolean;
   /**
    * The deal's sale_date; for older deals without one, the earliest date the deal entered a
@@ -40,7 +44,10 @@ export interface DealOutcome {
   soldAt: Date | null;
   /** The deal's approval_date. */
   approvedAt: Date | null;
-  /** The deal's installation_date: the job is installed. */
+  /**
+   * The job is installed: the deal is at or past its pipeline's installation-completed stage (see
+   * installedAt below for the date).
+   */
   installedAt: Date | null;
   saleValue: number | null;
   saleValueField: "total_amount" | "amount" | null;
@@ -60,6 +67,8 @@ export interface LeadOutcomeRead {
   disqualificationReason: string | null;
   callsAttempted: number;
   callsConnected: number;
+  /** When the connected-call count first went above 0; only read when asked for. */
+  contactedAt: Date | null;
   dealCount: number;
   /** The deal that stands for the lead's outcome (see pickCreditedDeal). */
   deal: DealOutcome | null;
@@ -131,7 +140,7 @@ interface HsObject {
 interface Pipeline {
   id: string;
   label: string;
-  stages: { id: string; label: string }[];
+  stages: { id: string; label: string; displayOrder?: number }[];
 }
 
 const LEAD_PROPERTIES = [
@@ -157,6 +166,10 @@ const DEAL_PROPERTIES = [
   "sale_date",
   "approval_date",
   "installation_date",
+  "hw_installation_date",
+  "hvac_installation_date",
+  "hs_v2_date_entered_current_stage",
+  "closedate",
 ];
 /**
  * Product fields, read from the HubSpot Lead; older leads that only have them on the contact fall
@@ -211,6 +224,16 @@ export class HubSpotOutcomeReader {
       }
     }
 
+    // First connected call: the history of the count says when it first went above 0.
+    const historyIds = lookups
+      .filter(
+        (l) =>
+          l.wantContactedAt &&
+          int(leads.get(l.hubspotLeadId)?.properties["hs_calls_connected_count"]) > 0,
+      )
+      .map((l) => l.hubspotLeadId);
+    const contactedAt = await this.firstConnectedCalls(historyIds);
+
     const contactIds = lookups
       .filter((l) => leads.has(l.hubspotLeadId))
       .map((l) => l.contactId)
@@ -229,6 +252,7 @@ export class HubSpotOutcomeReader {
           disqualificationReason: null,
           callsAttempted: 0,
           callsConnected: 0,
+          contactedAt: null,
           dealCount: 0,
           deal: null,
           deals: [],
@@ -247,6 +271,7 @@ export class HubSpotOutcomeReader {
         disqualificationReason: text(p["hs_lead_disqualification_reason"]),
         callsAttempted: int(p["hs_calls_attempted_count"]),
         callsConnected: int(p["hs_calls_connected_count"]),
+        contactedAt: contactedAt.get(l.hubspotLeadId) ?? null,
         dealCount: deals.length,
         deal: pickCreditedDeal(deals),
         deals,
@@ -462,9 +487,10 @@ export class HubSpotOutcomeReader {
 
     const dealPipelines = await this.pipelines("deals");
     const soldPipelines = dealPipelines.filter((p) => this.opts.soldPipelinePattern.test(p.label));
-    const enteredProps = soldPipelines.flatMap((p) =>
-      p.stages.map((s) => `hs_v2_date_entered_${s.id}`),
-    );
+    const enteredProps = [
+      ...soldPipelines.flatMap((p) => p.stages),
+      ...dealPipelines.flatMap(installedStages),
+    ].map((s) => `hs_v2_date_entered_${s.id}`);
     const deals = await this.batchRead(
       "deals",
       [...allDealIds],
@@ -497,7 +523,11 @@ export class HubSpotOutcomeReader {
       "GET",
       `/crm/v3/pipelines/${objectType}`,
     );
-    return res.results ?? [];
+    // Stages in pipeline order (installed = at or past the installation-completed stage).
+    return (res.results ?? []).map((p) => ({
+      ...p,
+      stages: [...p.stages].sort((a, b) => (a.displayOrder ?? 0) - (b.displayOrder ?? 0)),
+    }));
   }
 
   private async batchRead(
@@ -513,6 +543,32 @@ export class HubSpotOutcomeReader {
         { properties, inputs: ids.slice(i, i + BATCH).map((id) => ({ id })) },
       );
       for (const o of res.results ?? []) out.set(o.id, o);
+    }
+    return out;
+  }
+
+  /** When each lead's connected-call count first went above 0, from the property's history. */
+  private async firstConnectedCalls(ids: string[]): Promise<Map<string, Date>> {
+    const out = new Map<string, Date>();
+    for (let i = 0; i < ids.length; i += BATCH) {
+      const res = await this.client.request<{
+        results?: {
+          id: string;
+          propertiesWithHistory?: Record<string, { value: string; timestamp: string }[]>;
+        }[];
+      }>("POST", "/crm/v3/objects/leads/batch/read", {
+        properties: [],
+        propertiesWithHistory: ["hs_calls_connected_count"],
+        inputs: ids.slice(i, i + BATCH).map((id) => ({ id })),
+      });
+      for (const o of res.results ?? []) {
+        const first = (o.propertiesWithHistory?.["hs_calls_connected_count"] ?? [])
+          .filter((h) => int(h.value) > 0)
+          .map((h) => date(h.timestamp))
+          .filter((d): d is Date => !!d)
+          .sort((a, b) => a.getTime() - b.getTime())[0];
+        if (first) out.set(o.id, first);
+      }
     }
     return out;
   }
@@ -584,10 +640,26 @@ export function segmentFields(
 /** Deal stages where the customer did not go ahead: "Customer Cancelled", "Lost Customer", "[LOST] - Duplicate Deal", "Does Not Qualify". */
 const FELL_THROUGH = /cancel|\blost\b|not qualify|disqualif/i;
 
+/** The stage where the installation is done ("Installation Completed", "Job Complete"). */
+const INSTALLED_STAGE = /install\w*\s+complete|job\s+complete/i;
+/**
+ * Deal properties holding the installation date: the general one, then the hot water (heat pump)
+ * and HVAC (air conditioning) ones. They are filled in when the job is booked, so they only give
+ * the date once the deal has reached an installed stage.
+ */
+const INSTALLATION_DATES = ["installation_date", "hw_installation_date", "hvac_installation_date"];
+
+/** The pipeline's installation-completed stage and every stage after it, cancelled ones aside. */
+function installedStages(pipeline: Pipeline): Pipeline["stages"] {
+  const from = pipeline.stages.findIndex((s) => INSTALLED_STAGE.test(s.label));
+  return from < 0 ? [] : pipeline.stages.slice(from).filter((s) => !FELL_THROUGH.test(s.label));
+}
+
 export function toDealOutcome(
   d: HsObject,
   pipelines: Pipeline[],
   soldPipelines: Pipeline[],
+  now: Date = new Date(),
 ): DealOutcome {
   const p = d.properties;
   const pipelineId = text(p["pipeline"]) ?? "";
@@ -596,12 +668,21 @@ export function toDealOutcome(
   const stageLabel = pipeline?.stages.find((s) => s.id === stageId)?.label ?? stageId;
   const soldPipeline = soldPipelines.find((x) => x.id === pipelineId);
   const saleDate = date(p["sale_date"]);
-  const installedAt = date(p["installation_date"]);
   // A deal that fell through (cancelled, lost, does not qualify) is never a sale, even in a sold
   // pipeline or with a sale date: the customer did not go ahead.
   const fellThrough = p["hs_is_closed_lost"] === "true" || FELL_THROUGH.test(stageLabel);
-  // Sold: in a sold pipeline, or a sale (or installation) date is filled in on the deal.
-  const sold = !fellThrough && (!!soldPipeline || !!saleDate || !!installedAt);
+  // Installed: at or past the installation-completed stage. The date is the installation date
+  // field when it is filled in and not in the future, else when the deal reached that stage.
+  const done = pipeline ? installedStages(pipeline) : [];
+  const installed = !fellThrough && done.some((s) => s.id === stageId);
+  const installedAt = installed
+    ? (INSTALLATION_DATES.map((k) => date(p[k])).find((x) => !!x && x <= now) ??
+      earliest(done.map((s) => date(p[`hs_v2_date_entered_${s.id}`]))) ??
+      date(p["hs_v2_date_entered_current_stage"]) ??
+      now)
+    : null;
+  // Sold: in a sold pipeline, a sale date is filled in, or the job is installed.
+  const sold = !fellThrough && (!!soldPipeline || !!saleDate || installed);
   const entered = soldPipeline
     ? soldPipeline.stages
         .map((s) => date(p[`hs_v2_date_entered_${s.id}`]))
@@ -619,6 +700,7 @@ export function toDealOutcome(
     lost,
     // No closed-lost reason (common for cancelled deals): the stage says why, e.g. "Customer Cancelled".
     lostReason: lost ? (text(p["closed_lost_reason"]) ?? plainLabel(stageLabel)) : null,
+    lostAt: lost ? (date(p["hs_v2_date_entered_current_stage"]) ?? date(p["closedate"])) : null,
     sold,
     soldAt:
       saleDate ?? (entered.length ? new Date(Math.min(...entered.map((x) => x.getTime()))) : null),
@@ -686,3 +768,6 @@ export function date(v: string | null | undefined): Date | null {
   const d = /^\d{11,}$/.test(v) ? new Date(Number(v)) : new Date(v);
   return Number.isNaN(d.getTime()) ? null : d;
 }
+
+const earliest = (dates: (Date | null)[]): Date | null =>
+  dates.reduce<Date | null>((a, d) => (d && (!a || d < a) ? d : a), null);

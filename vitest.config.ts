@@ -14,6 +14,7 @@ export default defineConfig({
       "@lim/destinations": src("./packages/destinations/src/index.ts"),
       "@lim/recordings": src("./packages/recordings/src/index.ts"),
       "@lim/notify": src("./packages/notify/src/index.ts"),
+      "@lim/partners": src("./packages/partners/src/index.ts"),
     },
   },
   test: {

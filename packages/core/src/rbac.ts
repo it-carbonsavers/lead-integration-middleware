@@ -85,6 +85,7 @@ export type AuditAction =
   | "destination.updated"
   | "lead.created"
   | "lead.retry_requested"
+  | "lead.signal_resend_requested"
   | "lead.view"
   | "lead.search"
   | "lead.pii_reveal"

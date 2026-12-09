@@ -8,6 +8,7 @@
  *   retention-purge       delete expired recordings
  *   sync-outcomes         read delivered leads' outcomes back from HubSpot
  *   notifications-check   raise notifications (API keys expiring, sources without a key)
+ *   send-partner-signals  send a lead's pending status signals to its partner (Creditex)
  */
 
 export interface QueueDefinition {
@@ -72,6 +73,20 @@ export const QUEUES = {
     retryBackoff: true,
     expireInSeconds: 120,
     deadLetter: DEAD_LETTER_QUEUE,
+  },
+  /**
+   * Send a lead's pending partner signals, in order. Without a lead id (every 15 minutes) it
+   * queues a job for each lead that still has pending signals.
+   */
+  sendPartnerSignals: {
+    name: "send-partner-signals",
+    retryLimit: 10,
+    retryDelay: 60,
+    retryBackoff: true,
+    retryDelayMax: 21_600,
+    expireInSeconds: 120,
+    deadLetter: DEAD_LETTER_QUEUE,
+    notify: true,
   },
   /** Refresh delivered leads' outcomes from HubSpot (read-only), every 15 minutes. */
   syncOutcomes: {

@@ -23,6 +23,9 @@
       "path": "packages/recordings"
     },
     {
+      "path": "packages/partners"
+    },
+    {
       "path": "apps/api"
     },
     {

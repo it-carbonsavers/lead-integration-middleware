@@ -3,7 +3,7 @@
  * destinations receive. All encryption of lead personal data happens here.
  */
 
-import { blindIndex, decrypt, encrypt, type CanonicalLead, type NormalisedLead } from "@lim/core";
+import { blindIndex, decrypt, encrypt, type CanonicalLead, type IntakeLead } from "@lim/core";
 import type { Insertable } from "kysely";
 import type { Lead, LeadsTable } from "./schema.js";
 
@@ -21,7 +21,7 @@ const enc = (v: string | undefined | null, k: CryptoKeys) =>
   v ? encrypt(v, k.encryptionKey) : null;
 
 export function leadRowFromSubmission(
-  lead: NormalisedLead,
+  lead: IntakeLead,
   ids: {
     leadRef: string;
     organisationId: string;
@@ -29,6 +29,8 @@ export function leadRowFromSubmission(
     agentId: string | null;
     retentionUntil: Date;
     destinationId: string | null;
+    /** Leads from one form submission share it (Creditex Submission_ID). */
+    groupKey?: string | null;
   },
   keys: CryptoKeys,
 ): Insertable<LeadsTable> {
@@ -62,6 +64,7 @@ export function leadRowFromSubmission(
     transferred_at: lead.transferredAt,
     destination_id: ids.destinationId,
     retention_until: ids.retentionUntil,
+    group_key: ids.groupKey ?? null,
   };
 }
 

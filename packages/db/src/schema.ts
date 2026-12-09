@@ -178,6 +178,8 @@ export interface LeadsTable {
   hubspot_created_by: string | null;
   /** Set: a HubSpot Lead re-created for a customer who already had this lead; not counted. */
   recreated_of: string | null;
+  /** Leads from one form submission share this (Creditex: Submission_ID); null when alone. */
+  group_key: string | null;
   first_name: string;
   last_name: string;
   email_enc: Buffer | null;
@@ -331,9 +333,14 @@ export interface LeadDealsTable {
   linked: Generated<boolean>;
   pipeline: string | null;
   stage: string | null;
+  /** Products the deal is for, from its pipeline name (e.g. "Heatpump"; Solar + Battery: both). */
+  products: Generated<string[]>;
   deal_created_at: Date | null;
   proposal_sent_at: Date | null;
   lost: Generated<boolean>;
+  /** When the deal entered its cancelled / lost stage (else its close date), and why. */
+  lost_at: Date | null;
+  lost_reason: string | null;
   sold: Generated<boolean>;
   sold_at: Date | null;
   /** HubSpot deal approval_date. */
@@ -355,6 +362,8 @@ export interface LeadOutcomesTable {
   disqualification_reason: string | null;
   calls_attempted: Generated<number>;
   calls_connected: Generated<number>;
+  /** When the connected-call count first went above 0 (HubSpot property history). */
+  contacted_at: Date | null;
   deal_count: Generated<number>;
   deal_id: string | null;
   deal_pipeline: string | null;
@@ -364,6 +373,8 @@ export interface LeadOutcomesTable {
   proposal_status: string | null;
   lost: Generated<boolean>;
   lost_reason: string | null;
+  /** When the deal entered its cancelled / lost stage (else its close date). */
+  lost_at: Date | null;
   sold: Generated<boolean>;
   sold_at: Date | null;
   /** HubSpot deal approval_date. */
@@ -384,6 +395,31 @@ export interface LeadOutcomesTable {
   /** A campaign other than Referral is applied: a retargeting lead. */
   retargeting: Generated<boolean>;
   synced_at: Timestamp;
+  created_at: CreatedAt;
+}
+
+/** A status signal for a lead partner (Creditex), see migration 0022. No personal data. */
+export interface PartnerSignalsTable {
+  id: Generated<string>;
+  lead_id: string;
+  /** The partner's own reference for the lead (CrediteX_Ref_ID). */
+  ref_id: string;
+  signal:
+    | "LEAD_ACCEPTED"
+    | "CONTACTED"
+    | "PROPOSAL_SENT"
+    | "CLOSED_WON"
+    | "INSTALLATION_COMPLETED"
+    | "CLOSED_LOST";
+  /** When the stage changed; sent unchanged on every retry. */
+  signal_time: Date;
+  /** The exact JSON body sent. */
+  payload: Json;
+  status: Generated<"pending" | "sent" | "failed">;
+  attempts: Generated<number>;
+  http_status: number | null;
+  last_error: string | null;
+  sent_at: Date | null;
   created_at: CreatedAt;
 }
 
@@ -452,10 +488,12 @@ export interface Database {
   notification_rules: NotificationRulesTable;
   notifications: NotificationsTable;
   notification_log: NotificationLogTable;
+  partner_signals: PartnerSignalsTable;
 }
 
 export type Organisation = Selectable<OrganisationsTable>;
 export type LeadOutcome = Selectable<LeadOutcomesTable>;
+export type PartnerSignal = Selectable<PartnerSignalsTable>;
 export type Platform = Selectable<PlatformsTable>;
 export type NewPlatform = Insertable<PlatformsTable>;
 export type PlatformUpdate = Updateable<PlatformsTable>;

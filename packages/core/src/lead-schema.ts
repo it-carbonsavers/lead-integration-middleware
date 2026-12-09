@@ -16,11 +16,11 @@ const CONTROL = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
 // eslint-disable-next-line no-control-regex -- stripping control characters is the point
 const CONTROL_INCL_NEWLINES = /[\u0000-\u001F\u007F]/g;
 
-const text = (max: number) =>
-  z
-    .string()
-    .transform((v) => v.normalize("NFC").replace(CONTROL_INCL_NEWLINES, "").trim())
-    .pipe(z.string().min(1).max(max));
+/** Unicode-normalised, trimmed single-line text with control characters removed. */
+export const cleanText = (v: string): string =>
+  v.normalize("NFC").replace(CONTROL_INCL_NEWLINES, "").trim();
+
+const text = (max: number) => z.string().transform(cleanText).pipe(z.string().min(1).max(max));
 
 const multiline = (max: number) =>
   z
@@ -101,6 +101,17 @@ export interface NormalisedLead extends LeadSubmission {
   transferredAt: Date;
   consentCapturedAt: Date | null;
 }
+
+/** An address where line 1 may be missing (postcode-only leads). */
+type IntakeAddress = Omit<NonNullable<NormalisedLead["customer"]["address"]>, "line1"> & {
+  line1?: string;
+};
+
+/** A validated lead from any intake channel. Partner leads have no agent and may have no street. */
+export type IntakeLead = Omit<NormalisedLead, "schema_version" | "agent" | "customer"> & {
+  agent: NormalisedLead["agent"] | null;
+  customer: Omit<NormalisedLead["customer"], "address"> & { address?: IntakeAddress };
+};
 
 export type NormaliseResult =
   { ok: true; lead: NormalisedLead } | { ok: false; errors: FieldError[] };
