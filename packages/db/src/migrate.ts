@@ -69,6 +69,9 @@ function migrator(db: Kysely<any>): Migrator {
     provider: { getMigrations: async () => MIGRATIONS },
     migrationTableName: TABLE,
     migrationLockTableName: LOCK_TABLE,
+    // Releases can reach production in a different order from development (a fix shipped
+    // before an earlier feature), so a migration older than ones already run is still applied.
+    allowUnorderedMigrations: true,
   });
 }
 
