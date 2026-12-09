@@ -85,6 +85,11 @@ export const envSchema = z
     DUPLICATE_WINDOW_DAYS: intFromEnv(30, 1, 3_650),
     /** Code of the lead source that Creditex webhook leads (POST /partners/creditex/leads) belong to. */
     CREDITEX_PLATFORM_CODE: z.string().min(1).default("CREDITEX"),
+    /**
+     * Secret key Creditex adds to the lead webhook URL (?key=...). Creditex can't send an auth
+     * header, so this is what keeps others out. Unset: the webhook refuses every lead (503).
+     */
+    CREDITEX_WEBHOOK_KEY: z.string().min(32, "must be at least 32 characters").optional(),
     /** Seconds the first lead of a multi-product Creditex submission waits for the others. */
     CREDITEX_GROUP_WAIT_SECONDS: intFromEnv(60, 0, 3_600),
     /**

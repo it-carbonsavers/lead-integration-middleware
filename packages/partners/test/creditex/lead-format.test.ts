@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { auStateForPostcode, CREDITEX_FIELDS, normaliseCreditexLead } from "../src/index.js";
+import { auStateForPostcode, CREDITEX_FIELDS, normaliseCreditexLead } from "../../src/index.js";
 
 /** A sample Creditex lead. */
 export const sampleCreditexLead = (over: Record<string, unknown> = {}) => ({

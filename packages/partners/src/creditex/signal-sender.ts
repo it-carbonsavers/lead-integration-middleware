@@ -1,4 +1,6 @@
 /**
+ * Creditex status signals (API 2 of 2: us → Creditex).
+ *
  * send-partner-signals job: POSTs a lead's pending status signals to the partner (Creditex), one
  * at a time, oldest first. Only HTTP 200 counts as received. Any other answer, or none, stops the
  * run: the job is retried with back-off and sends the same body again (same signal_time). When the
@@ -10,7 +12,8 @@
 import { sql, type Kysely } from "kysely";
 import type { Logger } from "pino";
 import type { Env } from "@lim/config";
-import { PARTNER_SIGNAL_CODES, QUEUES } from "@lim/core";
+import { QUEUES } from "@lim/core";
+import { PARTNER_SIGNAL_CODES } from "./signal-body.js";
 import { leadsWithPendingSignals, type Database } from "@lim/db";
 import { notify, type Mailer } from "@lim/notify";
 

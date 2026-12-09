@@ -11,11 +11,12 @@ import { loggerOptions, type Env } from "@lim/config";
 import { acceptRequestId, newRequestId } from "@lim/core";
 import type { Database } from "@lim/db";
 import type { PgBoss } from "@lim/jobs";
+import { creditexRoutes } from "@lim/partners";
 import { registerErrorHandling } from "./plugins/errors.js";
 import { registerRateLimiters } from "./plugins/rate-limits.js";
 import { healthRoutes } from "./routes/health.js";
 import { v1Routes } from "./routes/v1/index.js";
-import { creditexRoutes } from "./routes/partners/creditex.js";
+import { recordRejection, storeLead } from "./services/submit-lead.js";
 import { buildOpenApiDocument } from "./openapi.js";
 import type { SftpRuntime } from "@lim/recordings";
 import { adminRoutes } from "./admin/routes/index.js";
@@ -69,12 +70,14 @@ export async function buildApp({
   const openApi = buildOpenApiDocument();
   app.get("/openapi.json", async () => openApi);
   await app.register(v1Routes, { prefix: "/v1", db, config, boss, limiters });
+  // Lead sources with their own integration live in packages/partners, one folder each.
   await app.register(creditexRoutes, {
     prefix: "/partners/creditex",
     db,
     config,
     boss,
-    limiters,
+    limitByIp: limiters.limitByIp,
+    intake: { storeLead, recordRejection },
   });
   await app.register(adminRoutes, {
     prefix: "/admin/v1",

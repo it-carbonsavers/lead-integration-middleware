@@ -8,7 +8,7 @@ import {
   type QueuedSignal,
   type StageDeal,
   type StageOutcome,
-} from "../src/index.js";
+} from "../../src/index.js";
 
 const TZ = "Australia/Sydney";
 const NOW = new Date("2026-12-20T00:00:00Z");

@@ -11,16 +11,16 @@
 import { sql, type Kysely } from "kysely";
 import type { Logger } from "pino";
 import type { Env } from "@lim/config";
+import { productsInPipeline } from "./lead-format.js";
+import { creditexSignalBody } from "./signal-body.js";
 import {
   creditexMilestones,
-  creditexSignalBody,
-  dueSignals,
   dealForProduct,
-  productsInPipeline,
+  dueSignals,
   type DueSignal,
   type QueuedSignal,
   type StageDeal,
-} from "@lim/core";
+} from "./stages.js";
 import type { Selectable } from "kysely";
 import { addPartnerSignals, type Database, type LeadDealsTable, type LeadOutcome } from "@lim/db";
 

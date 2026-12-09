@@ -9,14 +9,20 @@ import { Writable } from "node:stream";
 import type { FastifyInstance } from "fastify";
 import pino from "pino";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { creditexSignalBody, QUEUES, type PartnerSignalCode } from "@lim/core";
+import { QUEUES } from "@lim/core";
 import { addPartnerSignals, createDestination, createOrganisation, createPlatform } from "@lim/db";
 import type { PgBoss } from "@lim/jobs";
-import { buildApp } from "../../api/src/app.js";
-import { sendLeadSignals, sweepPendingSignals } from "../src/handlers/partner-signals.js";
-import { createTestDatabase, startTestBoss, type TestDatabase } from "../../../test/helpers.js";
+import { buildApp } from "../../../../apps/api/src/app.js";
+import {
+  creditexSignalBody,
+  sendLeadSignals,
+  sweepPendingSignals,
+  type PartnerSignalCode,
+} from "../../src/index.js";
+import { createTestDatabase, startTestBoss, type TestDatabase } from "../../../../test/helpers.js";
 
 const TZ = "Australia/Sydney";
+const WEBHOOK_KEY = "test-creditex-webhook-key-0123456789abcdef";
 let t: TestDatabase;
 let app: FastifyInstance;
 let boss: PgBoss;
@@ -71,7 +77,7 @@ async function creditexLead(): Promise<{ id: string; ref: string }> {
   };
   const res = await app.inject({
     method: "POST",
-    url: "/partners/creditex/leads",
+    url: `/partners/creditex/leads?key=${WEBHOOK_KEY}`,
     headers: { "content-type": "application/x-www-form-urlencoded" },
     payload: new URLSearchParams({ lead: JSON.stringify(lead) }).toString(),
   });
@@ -129,7 +135,9 @@ beforeAll(async () => {
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   signalUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/hooks/secret-token-123`;
 
-  t = await createTestDatabase({ config: { RATE_LIMIT_IP_PER_MIN: "1000" } });
+  t = await createTestDatabase({
+    config: { RATE_LIMIT_IP_PER_MIN: "1000", CREDITEX_WEBHOOK_KEY: WEBHOOK_KEY },
+  });
   boss = await startTestBoss(t);
   app = await buildApp({ config: t.config, db: t.db, boss, logger: false });
   await app.ready();

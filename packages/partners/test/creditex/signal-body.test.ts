@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { creditexSignalBody, SIGNAL_REMARKS_MAX, zonedIsoTime } from "../src/index.js";
+import { creditexSignalBody, SIGNAL_REMARKS_MAX, zonedIsoTime } from "../../src/index.js";
 
 const TZ = "Australia/Sydney";
 

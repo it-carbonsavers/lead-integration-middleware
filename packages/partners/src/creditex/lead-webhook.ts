@@ -1,9 +1,10 @@
 /**
- * Creditex lead webhook.
+ * Creditex lead webhook (API 1 of 2: Creditex → us). Mounted by the API app at /partners/creditex.
  *   POST /partners/creditex/leads   form-encoded, one field `lead` = the lead as JSON text
  *
- * Every lead is stored against the lead source named by CREDITEX_PLATFORM_CODE. Creditex sends no
- * auth header yet; the source's allowed IP ranges apply when it has any.
+ * Every lead is stored against the lead source named by CREDITEX_PLATFORM_CODE. Creditex can't send
+ * an auth header, so its URL carries a secret key (?key=CREDITEX_WEBHOOK_KEY); a wrong or missing
+ * key answers 401 and stores nothing. The source's allowed IP ranges also apply when it has any.
  *
  * Answers 200 once the lead is stored. Creditex resends failed leads by hand, so a repeated
  * CrediteX_Ref_ID answers 200 again and changes nothing.
@@ -14,30 +15,82 @@
  * staff are told.
  */
 
-import type { FastifyInstance } from "fastify";
-import type { Kysely } from "kysely";
+import { createHash, timingSafeEqual } from "node:crypto";
+import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { Kysely, Transaction } from "kysely";
 import type { Env } from "@lim/config";
-import { encrypt, isIpAllowed, normaliseCreditexLead, problems } from "@lim/core";
+import { encrypt, isIpAllowed, problems, type FieldError, type IntakeLead } from "@lim/core";
 import { joinLeadGroup, lockLeadGroup, type Database, type GroupJoin } from "@lim/db";
 import { enqueueDelivery, type PgBoss } from "@lim/jobs";
 import { notifyInBackground } from "@lim/notify";
-import type { RateLimiters } from "../../plugins/rate-limits.js";
-import { recordRejection, storeLead, type SubmitSource } from "../../services/submit-lead.js";
+import { normaliseCreditexLead } from "./lead-format.js";
+
+/** The lead source a webhook lead is recorded against. */
+export interface PartnerSource {
+  id: string;
+  code: string;
+  organisationId: string;
+  credentialId: null;
+}
+
+interface RequestFacts {
+  platform: PartnerSource;
+  requestId: string;
+  ip: string;
+  idempotencyKey: null;
+  payloadEnc: Buffer;
+}
+
+/**
+ * The API's shared intake (apps/api services/submit-lead.ts), passed in so this folder needs
+ * nothing from the API app: the same lead storing and rejection records as the API and portal.
+ */
+export interface PartnerIntake {
+  storeLead(
+    trx: Transaction<Database>,
+    config: Env,
+    input: RequestFacts & {
+      channel: "api";
+      adminUserId: null;
+      lead: IntakeLead;
+      agentId: null;
+      groupKey: string | null;
+      status: "queued" | "received";
+      acceptedHttpStatus: 200;
+    },
+  ): Promise<{ leadId: string; created: boolean; body: { lead_ref: string } }>;
+  recordRejection(
+    db: Kysely<Database>,
+    rejection: RequestFacts & {
+      externalLeadId: string | null;
+      httpStatus: number;
+      errors: FieldError[];
+    },
+  ): Promise<void>;
+}
+
+/** Compares two secrets in constant time (hashed first, so their lengths don't leak). */
+function sameSecret(given: string, expected: string): boolean {
+  const hash = (s: string) => createHash("sha256").update(s).digest();
+  return timingSafeEqual(hash(given), hash(expected));
+}
 
 export interface CreditexRouteOptions {
   db: Kysely<Database>;
   config: Env;
   boss: PgBoss;
-  limiters: RateLimiters;
+  /** The API's per-IP rate limit. */
+  limitByIp: (request: FastifyRequest) => Promise<void>;
+  intake: PartnerIntake;
 }
 
 export async function creditexRoutes(
   app: FastifyInstance,
   opts: CreditexRouteOptions,
 ): Promise<void> {
-  const { db, config } = opts;
+  const { db, config, intake } = opts;
 
-  app.addHook("onRequest", opts.limiters.limitByIp);
+  app.addHook("onRequest", opts.limitByIp);
 
   // Form bodies are accepted on this route only; everything else in the API is JSON.
   app.addContentTypeParser(
@@ -49,6 +102,17 @@ export async function creditexRoutes(
   );
 
   app.post("/leads", async (request, reply) => {
+    // The key travels in the query string, which request logs leave out.
+    if (!config.CREDITEX_WEBHOOK_KEY) {
+      request.log.error("Creditex lead refused: CREDITEX_WEBHOOK_KEY is not set");
+      throw problems.unavailable();
+    }
+    const key = (request.query as { key?: unknown } | undefined)?.key;
+    if (typeof key !== "string" || !sameSecret(key, config.CREDITEX_WEBHOOK_KEY)) {
+      request.log.warn("Creditex lead refused: wrong or missing key");
+      throw problems.unauthorized();
+    }
+
     const platform = await db
       .selectFrom("platforms as p")
       .innerJoin("organisations as o", "o.id", "p.organisation_id")
@@ -71,7 +135,7 @@ export async function creditexRoutes(
       throw problems.forbidden("Source IP address is not allowed");
     }
 
-    const source: SubmitSource = {
+    const source: PartnerSource = {
       id: platform.id,
       code: platform.code,
       organisationId: platform.organisation_id,
@@ -91,7 +155,7 @@ export async function creditexRoutes(
       if (typeof body?.["lead"] !== "string") throw new Error("lead is not text");
       raw = JSON.parse(body["lead"]);
     } catch {
-      await recordRejection(db, {
+      await intake.recordRejection(db, {
         ...base,
         externalLeadId: null,
         httpStatus: 400,
@@ -103,7 +167,7 @@ export async function creditexRoutes(
     const result = normaliseCreditexLead(raw, { defaultPhoneRegion: config.DEFAULT_PHONE_REGION });
     if (!result.ok) {
       const ref = (raw as { CrediteX_Ref_ID?: unknown } | null)?.CrediteX_Ref_ID;
-      await recordRejection(db, {
+      await intake.recordRejection(db, {
         ...base,
         externalLeadId: typeof ref === "string" ? ref : null,
         httpStatus: 422,
@@ -125,7 +189,7 @@ export async function creditexRoutes(
         await lockLeadGroup(trx, platform.id, groupKey);
         join = await joinLeadGroup(trx, platform.id, groupKey);
       }
-      const stored = await storeLead(trx, config, {
+      const stored = await intake.storeLead(trx, config, {
         ...base,
         channel: "api",
         adminUserId: null,
@@ -147,7 +211,11 @@ export async function creditexRoutes(
             lead_id: stored.leadId,
             type: join.role === "member" ? "grouped" : "late_in_group",
             actor_type: "system",
-            detail: JSON.stringify({ group_key: groupKey, with_lead_ref: join.firstLeadRef }),
+            detail: JSON.stringify({
+              group_key: groupKey,
+              with_lead_ref: join.firstLeadRef,
+              ...(join.role === "late" ? { first_status: join.firstStatus } : {}),
+            }),
           })
           .execute();
         if (join.role === "late") await enqueueDelivery(opts.boss, trx, { leadId: stored.leadId });
@@ -163,8 +231,12 @@ export async function creditexRoutes(
           dedupeKey: `lead.late_in_group:${stored.body.lead_ref}`,
           title: "Creditex lead sent on its own",
           body:
-            `Creditex lead ${lead.external_lead_id} arrived after the rest of its submission ` +
-            `(${groupKey}) was sent to HubSpot, so it was sent as a separate lead.`,
+            join.firstStatus === "delivering" || join.firstStatus === "delivered"
+              ? `Creditex lead ${lead.external_lead_id} arrived after the rest of its submission ` +
+                `(${groupKey}) was sent to HubSpot, so it was sent as a separate lead.`
+              : `Creditex lead ${lead.external_lead_id} was sent as a separate lead: the first lead ` +
+                `of its submission (${groupKey}), ${join.firstLeadRef}, was not delivered ` +
+                `(${join.firstStatus.replace("_", " ")}).`,
           link: `/leads/${stored.body.lead_ref}`,
         },
         (err) =>

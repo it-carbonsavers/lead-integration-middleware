@@ -11,7 +11,9 @@
  *
  * Grouped leads (one form submission, several products): the group's first lead carries the job.
  * The members still waiting ("received") when it is claimed are sent with it as one CRM lead, with
- * all their products, and are marked delivered with the same destination ids.
+ * all their products, and are marked delivered with the same destination ids. If the first lead
+ * fails for good (failed or dead_letter), the members still waiting are released: each is queued
+ * and delivered on its own, so none is left waiting for a lead that will never be sent.
  *
  * Creditex leads: once delivered, a LEAD_ACCEPTED signal is queued for each Ref ID sent.
  */
@@ -19,7 +21,8 @@
 import { sql, type Kysely } from "kysely";
 import type { Logger } from "pino";
 import type { Env } from "@lim/config";
-import { creditexSignalBody, DestinationError, QUEUES, type DestinationAdapter } from "@lim/core";
+import { DestinationError, QUEUES, type DestinationAdapter } from "@lim/core";
+import { creditexSignalBody } from "@lim/partners";
 import {
   addPartnerSignals,
   lockLeadGroup,
@@ -45,6 +48,8 @@ export interface DeliverDeps {
   adapterDeps?: Partial<AdapterDeps>;
   /** Queue the later re-write of the lead's general fields (adapters with refreshLead only). */
   scheduleRefresh?: (leadId: string) => Promise<void>;
+  /** Queue delivery of a lead, inside the given transaction (released group members). */
+  queueDelivery?: (trx: Transaction<Database>, leadId: string) => Promise<unknown>;
   /** Queue sending of a lead's partner signals, inside the given transaction. */
   queuePartnerSignals?: (trx: Transaction<Database>, leadId: string) => Promise<unknown>;
 }
@@ -133,15 +138,21 @@ export async function deliverLead(deps: DeliverDeps, job: DeliverJob): Promise<D
       : undefined) ?? (await resolveDestinationForPlatform(db, lead.platform_id));
 
   if (!destination) {
-    await db
-      .updateTable("leads")
-      .set({ status: "failed", status_changed_at: sql`now()`, last_error_code: "no_destination" })
-      .where("id", "=", lead.id)
-      .execute();
-    await event(db, lead.id, "delivery_failed", "delivering", "failed", {
-      error_code: "no_destination",
+    const released = await db.transaction().execute(async (trx) => {
+      await trx
+        .updateTable("leads")
+        .set({ status: "failed", status_changed_at: sql`now()`, last_error_code: "no_destination" })
+        .where("id", "=", lead.id)
+        .execute();
+      await event(trx, lead.id, "delivery_failed", "delivering", "failed", {
+        error_code: "no_destination",
+      });
+      return releaseWaitingMembers(deps, trx, lead, "failed");
     });
-    log.error({ leadRef: lead.lead_ref }, "no active destination configured");
+    log.error(
+      { leadRef: lead.lead_ref, ...(released.length ? { released } : {}) },
+      "no active destination configured",
+    );
     return "failed";
   }
 
@@ -285,7 +296,7 @@ export async function deliverLead(deps: DeliverDeps, job: DeliverJob): Promise<D
     const nextStatus: LeadStatus =
       de.errorClass === "permanent" ? "failed" : exhausted ? "dead_letter" : "retry_scheduled";
 
-    await db.transaction().execute(async (trx) => {
+    const released = await db.transaction().execute(async (trx) => {
       await trx
         .updateTable("delivery_attempts")
         .set({
@@ -315,10 +326,19 @@ export async function deliverLead(deps: DeliverDeps, job: DeliverJob): Promise<D
           retries_left: Math.max(0, config.DELIVERY_RETRY_LIMIT - job.retryCount),
         },
       );
+      return nextStatus === "retry_scheduled"
+        ? []
+        : releaseWaitingMembers(deps, trx, lead, nextStatus);
     });
 
     log.warn(
-      { leadRef: lead.lead_ref, code: de.code, errorClass: de.errorClass, status: nextStatus },
+      {
+        leadRef: lead.lead_ref,
+        code: de.code,
+        errorClass: de.errorClass,
+        status: nextStatus,
+        ...(released.length ? { released } : {}),
+      },
       "lead delivery attempt failed",
     );
 
@@ -393,6 +413,40 @@ export async function buildCanonical(
     },
     keys,
   );
+}
+
+/**
+ * A group's first lead failed for good: its members still waiting would never be sent with it, so
+ * each is queued and delivered on its own. Returns the released lead refs.
+ */
+async function releaseWaitingMembers(
+  deps: DeliverDeps,
+  trx: Transaction<Database>,
+  lead: Lead,
+  firstStatus: "failed" | "dead_letter",
+): Promise<string[]> {
+  if (!lead.group_key) return [];
+  await lockLeadGroup(trx, lead.platform_id, lead.group_key);
+  const waiting = await waitingGroupMembers(trx, lead.platform_id, lead.group_key);
+  if (!waiting.length) return [];
+  await trx
+    .updateTable("leads")
+    .set({ status: "queued", status_changed_at: sql`now()` })
+    .where(
+      "id",
+      "in",
+      waiting.map((m) => m.id),
+    )
+    .where("status", "=", "received")
+    .execute();
+  for (const m of waiting) {
+    await event(trx, m.id, "released_from_group", "received", "queued", {
+      first_lead_ref: lead.lead_ref,
+      first_status: firstStatus,
+    });
+    if (deps.queueDelivery) await deps.queueDelivery(trx, m.id);
+  }
+  return waiting.map((m) => m.lead_ref);
 }
 
 async function event(

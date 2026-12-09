@@ -8,8 +8,7 @@
  */
 
 import { z } from "zod";
-import { cleanText, toE164, type IntakeLead } from "./lead-schema.js";
-import type { FieldError } from "./problems.js";
+import { cleanText, toE164, type FieldError, type IntakeLead } from "@lim/core";
 
 export const CREDITEX_FIELDS = [
   "First_Name",

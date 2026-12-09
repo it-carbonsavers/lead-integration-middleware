@@ -26,7 +26,7 @@ import {
   PARTNER_SIGNAL_CODES,
   type PartnerSignalCode,
   type PartnerSignalInput,
-} from "./partner-signals.js";
+} from "./signal-body.js";
 
 /** A deal, as the outcome sync stored it (one lead_deals row). */
 export interface StageDeal {

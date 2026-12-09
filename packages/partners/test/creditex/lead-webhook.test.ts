@@ -14,11 +14,11 @@ import {
   issueApiCredential,
   type Actor,
 } from "@lim/db";
-import type { PgBoss } from "@lim/jobs";
-import { buildApp } from "../src/app.js";
-import { hashPassword } from "../src/admin/auth.js";
-import { deliverLead } from "../../worker/src/handlers/deliver-lead.js";
-import { createTestDatabase, startTestBoss, type TestDatabase } from "../../../test/helpers.js";
+import { enqueueDelivery, type PgBoss } from "@lim/jobs";
+import { buildApp } from "../../../../apps/api/src/app.js";
+import { hashPassword } from "../../../../apps/api/src/admin/auth.js";
+import { deliverLead } from "../../../../apps/worker/src/handlers/deliver-lead.js";
+import { createTestDatabase, startTestBoss, type TestDatabase } from "../../../../test/helpers.js";
 
 const actor: Actor = { type: "system", label: "test" };
 let t: TestDatabase;
@@ -29,6 +29,8 @@ let creditexId: string;
 let staffCookie: string;
 let seq = 0;
 const log = pino({ level: "silent" });
+const WEBHOOK_KEY = "test-creditex-webhook-key-0123456789abcdef";
+const WEBHOOK_URL = `/partners/creditex/leads?key=${WEBHOOK_KEY}`;
 
 /** A sample Creditex lead, with its own Ref ID and phone per call. */
 const creditexLead = (over: Record<string, unknown> = {}) => {
@@ -60,7 +62,7 @@ const form = (fields: Record<string, string>) => new URLSearchParams(fields).toS
 const post = (lead: unknown, target: FastifyInstance = app) =>
   target.inject({
     method: "POST",
-    url: "/partners/creditex/leads",
+    url: WEBHOOK_URL,
     headers: { "content-type": "application/x-www-form-urlencoded" },
     payload: form({ lead: JSON.stringify(lead) }),
   });
@@ -98,19 +100,22 @@ const deliveryJobs = async (leadId: string) =>
     (j) => j.data.leadId === leadId,
   );
 
-const deliver = async (ref: string, retryCount = 0, adapterFails = false) =>
+const deliver = async (ref: string, retryCount = 0, adapterFails: boolean | "permanent" = false) =>
   deliverLead(
     {
       db: t.db,
       config: t.config,
       log,
+      queueDelivery: (trx, leadId) => enqueueDelivery(boss, trx, { leadId }),
       ...(adapterFails
         ? {
             adapterFor: () => ({
               type: "mock",
               healthCheck: async () => ({ ok: true, detail: "test" }),
               deliver: async () => {
-                throw new DestinationError("retryable", "mock_unavailable", "Simulated outage");
+                throw adapterFails === "permanent"
+                  ? new DestinationError("permanent", "mock_rejected", "Simulated rejection")
+                  : new DestinationError("retryable", "mock_unavailable", "Simulated outage");
               },
             }),
           }
@@ -118,6 +123,14 @@ const deliver = async (ref: string, retryCount = 0, adapterFails = false) =>
     },
     { id: `job-${ref}-${retryCount}`, retryCount, data: { leadId: (await leadRow(ref)).id } },
   );
+
+const eventsOf = async (leadId: string) =>
+  t.db
+    .selectFrom("lead_events")
+    .select(["type", "detail"])
+    .where("lead_id", "=", leadId)
+    .orderBy("id")
+    .execute();
 
 const staffGet = (url: string) =>
   app.inject({ method: "GET", url: `/admin/v1${url}`, headers: { cookie: staffCookie } });
@@ -129,7 +142,11 @@ const cookieOf = (res: LightMyRequestResponse) => {
 
 beforeAll(async () => {
   t = await createTestDatabase({
-    config: { RATE_LIMIT_IP_PER_MIN: "1000", ADMIN_LOGIN_RATE_PER_MIN: "1000" },
+    config: {
+      RATE_LIMIT_IP_PER_MIN: "1000",
+      ADMIN_LOGIN_RATE_PER_MIN: "1000",
+      CREDITEX_WEBHOOK_KEY: WEBHOOK_KEY,
+    },
   });
   boss = await startTestBoss(t);
   app = await buildApp({ config: t.config, db: t.db, boss, logger: false });
@@ -348,7 +365,7 @@ describe("POST /partners/creditex/leads", () => {
     const send = (payload: string) =>
       app.inject({
         method: "POST",
-        url: "/partners/creditex/leads",
+        url: WEBHOOK_URL,
         headers: { "content-type": "application/x-www-form-urlencoded" },
         payload,
       });
@@ -407,6 +424,33 @@ describe("POST /partners/creditex/leads", () => {
       boss,
       logger: false,
     });
+    try {
+      const lead = creditexLead();
+      expect((await post(lead, other)).statusCode).toBe(503);
+      expect(await submissionsFor(lead.CrediteX_Ref_ID)).toHaveLength(0);
+    } finally {
+      await other.close();
+    }
+  });
+
+  it("refuses a lead without the right key in the URL, and stores nothing", async () => {
+    const lead = creditexLead();
+    const send = (url: string) =>
+      app.inject({
+        method: "POST",
+        url,
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        payload: form({ lead: JSON.stringify(lead) }),
+      });
+    expect((await send("/partners/creditex/leads")).statusCode).toBe(401);
+    expect((await send("/partners/creditex/leads?key=wrong")).statusCode).toBe(401);
+    expect((await send(`/partners/creditex/leads?key=${WEBHOOK_KEY}x`)).statusCode).toBe(401);
+    expect(await submissionsFor(lead.CrediteX_Ref_ID)).toHaveLength(0);
+  });
+
+  it("refuses every lead while no webhook key is set", async () => {
+    const { CREDITEX_WEBHOOK_KEY: _unset, ...config } = t.config;
+    const other = await buildApp({ config, db: t.db, boss, logger: false });
     try {
       const lead = creditexLead();
       expect((await post(lead, other)).statusCode).toBe(503);
@@ -609,6 +653,60 @@ describe("delivering a multi-product submission", () => {
     expect((await leadRow(battery!.CrediteX_Ref_ID)).destination_ids["leadId"]).not.toBe(
       first.destination_ids["leadId"],
     );
+  });
+
+  for (const [outcome, deliverFirst] of [
+    ["failed", (ref: string) => deliver(ref, 0, "permanent")],
+    ["dead_letter", (ref: string) => deliver(ref, t.config.DELIVERY_RETRY_LIMIT, true)],
+  ] as const) {
+    it(`sends a lead on its own when its submission's first lead is ${outcome}`, async () => {
+      const [heatpump, battery] = submission(["Heatpump", "Battery"]);
+      await post(heatpump);
+      await deliverFirst(heatpump!.CrediteX_Ref_ID).catch(() => {});
+      expect((await leadRow(heatpump!.CrediteX_Ref_ID)).status).toBe(outcome);
+
+      expect((await post(battery)).statusCode).toBe(200);
+      const late = await leadRow(battery!.CrediteX_Ref_ID);
+      expect(late.status).toBe("queued");
+      expect(await deliveryJobs(late.id)).toHaveLength(1);
+      expect((await eventsOf(late.id)).at(-1)).toMatchObject({
+        type: "late_in_group",
+        detail: { first_status: outcome },
+      });
+      expect(await deliver(battery!.CrediteX_Ref_ID)).toBe("delivered");
+    });
+
+    it(`releases the leads waiting with a first lead that ends ${outcome}`, async () => {
+      const [heatpump, battery, solar] = submission(["Heatpump", "Battery", "Solar"]);
+      await post(heatpump);
+      await post(battery);
+      await post(solar);
+      await deliverFirst(heatpump!.CrediteX_Ref_ID).catch(() => {});
+
+      for (const l of [battery, solar]) {
+        const row = await leadRow(l!.CrediteX_Ref_ID);
+        expect(row.status).toBe("queued");
+        expect(await deliveryJobs(row.id)).toHaveLength(1);
+        expect((await eventsOf(row.id)).at(-1)).toMatchObject({
+          type: "released_from_group",
+          detail: { first_status: outcome },
+        });
+      }
+      // Each is sent on its own: nothing else waits with it.
+      expect(await deliver(battery!.CrediteX_Ref_ID)).toBe("delivered");
+      expect((await leadRow(solar!.CrediteX_Ref_ID)).status).toBe("queued");
+      expect(await deliver(solar!.CrediteX_Ref_ID)).toBe("delivered");
+    });
+  }
+
+  it("keeps waiting leads with a first lead that will be retried", async () => {
+    const [heatpump, battery] = submission(["Heatpump", "Battery"]);
+    await post(heatpump);
+    await post(battery);
+    await expect(deliver(heatpump!.CrediteX_Ref_ID, 0, true)).rejects.toThrow("Simulated outage");
+    const waiting = await leadRow(battery!.CrediteX_Ref_ID);
+    expect(waiting.status).toBe("received");
+    expect(await deliveryJobs(waiting.id)).toHaveLength(0);
   });
 
   it("lists the submission's leads on the admin lead page", async () => {

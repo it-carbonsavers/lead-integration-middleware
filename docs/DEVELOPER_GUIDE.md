@@ -27,6 +27,7 @@ There is no local SFTP server; consent recording uploads are tested on Railway.
 | `apps/worker` | Background jobs: lead delivery, recording pick-up, retention |
 | `apps/admin` | Admin dashboard (Next.js) |
 | `packages/*` | Shared code: configuration, database, jobs, destinations, recordings |
+| `packages/partners` | Lead sources with their own integration, one folder each (e.g. `creditex/`) |
 | `infra/railway` | Railway service settings (reference) |
 
 ## How it works
@@ -36,7 +37,7 @@ There is no local SFTP server; consent recording uploads are tested on Railway.
 3. The provider uploads the consent recording to our SFTP server (SFTPGo). The worker picks it up, matches it to the lead and stores it encrypted.
 4. Staff and providers follow everything in the dashboard.
 
-Creditex leads arrive through their own webhook and get status updates sent back: see [CREDITEX.md](CREDITEX.md).
+Creditex leads arrive through their own webhook and get status updates sent back: everything for it is in `packages/partners/src/creditex/` (see its [README](../packages/partners/src/creditex/README.md)). A new source with its own format gets a folder next to it.
 
 ## Commands
 

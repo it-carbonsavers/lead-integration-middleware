@@ -24,7 +24,6 @@
 import { sql, type Kysely } from "kysely";
 import type { Logger } from "pino";
 import type { Env } from "@lim/config";
-import { productsInPipeline } from "@lim/core";
 import { touchServiceStatus, type Database, type LeadOutcome } from "@lim/db";
 import {
   createOutcomeReader,
@@ -32,7 +31,7 @@ import {
   type LeadOutcomeRead,
   type OutcomeLookup,
 } from "@lim/destinations";
-import { creditexPlatformId, raiseCreditexSignals } from "./creditex-signals.js";
+import { creditexPlatformId, productsInPipeline, raiseCreditexSignals } from "@lim/partners";
 import { importHubSpotLeads, type ImportResult } from "./hubspot-import.js";
 
 export interface OutcomeSyncDeps {

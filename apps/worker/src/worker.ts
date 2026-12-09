@@ -14,13 +14,19 @@ import pino from "pino";
 import { ConfigError, loadConfig, loggerOptions } from "@lim/config";
 import { QUEUES } from "@lim/core";
 import { createDb, touchServiceStatus } from "@lim/db";
-import { createBoss, enqueuePartnerSignals, ensureQueues, type DeliverLeadJob } from "@lim/jobs";
+import {
+  createBoss,
+  enqueueDelivery,
+  enqueuePartnerSignals,
+  ensureQueues,
+  type DeliverLeadJob,
+} from "@lim/jobs";
 import { runHealthChecks, runKeyChecks } from "@lim/notify";
 import { prepareObjectStorage, recordingStore, sftpRuntime } from "@lim/recordings";
 import { deliverLead } from "./handlers/deliver-lead.js";
 import { REFRESH_DELAY_SECONDS, refreshLead } from "./handlers/refresh-lead.js";
 import { runOutcomeSync } from "./handlers/outcomes.js";
-import { sendLeadSignals, sweepPendingSignals } from "./handlers/partner-signals.js";
+import { sendLeadSignals, sweepPendingSignals } from "@lim/partners";
 import {
   runMaintenance,
   runRecordingsScan,
@@ -163,6 +169,8 @@ async function main(): Promise<void> {
     },
   );
 
+  const queueDelivery = (trx: Parameters<typeof enqueueDelivery>[1], leadId: string) =>
+    enqueueDelivery(boss, trx, { leadId });
   const queuePartnerSignals = (trx: Parameters<typeof enqueuePartnerSignals>[2], leadId: string) =>
     enqueuePartnerSignals(boss, leadId, trx);
 
@@ -185,7 +193,10 @@ async function main(): Promise<void> {
       Promise.all(
         jobs.map(async (job) => {
           try {
-            await deliverLead({ db, config, log, scheduleRefresh, queuePartnerSignals }, job);
+            await deliverLead(
+              { db, config, log, scheduleRefresh, queueDelivery, queuePartnerSignals },
+              job,
+            );
             return { id: job.id, status: "completed" as const };
           } catch (err) {
             // Retryable failure: pg-boss schedules the retry (or dead-letters when exhausted).

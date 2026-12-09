@@ -15,6 +15,7 @@
     "@lim/destinations": "^0.1.0",
     "@lim/jobs": "^0.1.0",
     "@lim/notify": "^0.1.0",
+    "@lim/partners": "^0.1.0",
     "@lim/recordings": "^0.1.0",
     "pino": "^10.4.0"
   }

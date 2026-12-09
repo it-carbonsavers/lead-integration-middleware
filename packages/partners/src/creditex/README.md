@@ -1,5 +1,17 @@
 # Creditex
 
+All the Creditex code is in this folder. The API and worker apps only plug it in.
+
+| File | What it does |
+|---|---|
+| `lead-webhook.ts` | **API 1, Creditex → us:** `POST /partners/creditex/leads` |
+| `lead-format.ts` | Checks the 17 Creditex fields and turns them into our lead |
+| `signal-sender.ts` | **API 2, us → Creditex:** posts status signals to `CREDITEX_SIGNAL_URL` |
+| `signal-body.ts` | The signal JSON (Ref ID, signal, time, amount, date, reason, remarks) |
+| `stages.ts`, `outcome-signals.ts` | Work out which signal is due after each HubSpot outcome sync |
+
+Tests are in `packages/partners/test/creditex/`. Settings are in `packages/config/src/env.ts`.
+
 Creditex sends us leads through a webhook. We store them, send them to HubSpot, then report each
 lead's progress back to Creditex as status signals.
 
@@ -11,10 +23,11 @@ lead's progress back to Creditex as status signals.
 
 ## Lead webhook
 
-`POST /partners/creditex/leads`, form-encoded, with one field `lead` holding the lead as JSON text:
+`POST /partners/creditex/leads?key=<CREDITEX_WEBHOOK_KEY>`, form-encoded, with one field `lead`
+holding the lead as JSON text:
 
 ```bash
-curl -s -X POST http://localhost:3000/partners/creditex/leads \
+curl -s -X POST "http://localhost:3000/partners/creditex/leads?key=$CREDITEX_WEBHOOK_KEY" \
   --data-urlencode 'lead={"First_Name":"Sam","Last_Name":"Signal","Full_Name":"","Email":"sam@example.com","Phone":"+61412300001","Mobile":"","Flat_House_No_Building_Apartment_Name":"","Street":"","City":"","State":"","Zip_Code":"2000","Country":"","Products_Selected":["Heatpump"],"CrediteX_Ref_ID":"CX-100001","Submission_ID":"","Consent_checker":true,"Original_Lead_Creation_Date_and_Time":""}'
 ```
 
@@ -29,16 +42,18 @@ curl -s -X POST http://localhost:3000/partners/creditex/leads \
 - All 17 fields must be present (empty values as `""`). The lead is kept whenever it can still be
   worked: it needs a first name (or full name), a phone or mobile number, and a product. The state
   is worked out from the postcode when it is missing.
-- Creditex sends no auth header. Set the lead source's allowed IP ranges to Creditex's addresses
-  to refuse anyone else.
+- Creditex can't send an auth header, so the URL carries a secret key. A wrong or missing key
+  answers 401 and nothing is stored. The key stays out of our request logs. Adding Creditex's IP
+  ranges to the lead source refuses everyone else as well.
 
 | Answer | When |
 |---|---|
 | 200 | Stored (or already stored) |
 | 400 | No `lead` field, or it isn't JSON |
+| 401 | Wrong or missing `key` |
 | 403 | Lead source suspended, or the IP address is not allowed |
 | 422 | A required field is missing or invalid (each field is named) |
-| 503 | No lead source with `CREDITEX_PLATFORM_CODE` |
+| 503 | `CREDITEX_WEBHOOK_KEY` not set, or no lead source with `CREDITEX_PLATFORM_CODE` |
 
 Rejected requests are listed under Leads → Submissions, like other sources.
 
@@ -50,7 +65,10 @@ A customer who picks several products arrives as several leads (one Ref ID each)
 - The first lead waits `CREDITEX_GROUP_WAIT_SECONDS` (60 by default) for the others, then they are
   all sent to HubSpot as one HubSpot Lead, with every product in its Activities Interested.
 - A lead that arrives after its submission was sent goes to HubSpot on its own, and staff get a
-  "Creditex lead sent on its own" notification.
+  "Creditex lead sent on its own" notification. So does one whose submission's first lead failed,
+  was dead-lettered, held or discarded.
+- If the first lead fails for good (failed or dead-lettered), the leads waiting with it are sent on
+  their own, so none is left waiting. A first lead that will be retried keeps them waiting.
 - Each lead's page shows the others in a **Same submission** card.
 
 ## Status signals
@@ -121,15 +139,19 @@ move a lead back.
 
 1. **Lead source:** add a lead source with the code `CREDITEX` (or the value of
    `CREDITEX_PLATFORM_CODE`). No API key is needed. Add Creditex's IP ranges if they provide them.
-2. **Environment variables** (see `.env.example`):
+2. **Webhook key:** generate one (`openssl rand -hex 32`), set it as `CREDITEX_WEBHOOK_KEY` on the
+   api service, and give Creditex the full URL: `https://<api domain>/partners/creditex/leads?key=…`.
+   Share it like a password.
+3. **Environment variables** (see `.env.example`):
 
    | Variable | Default | Purpose |
    |---|---|---|
    | `CREDITEX_PLATFORM_CODE` | `CREDITEX` | Lead source the webhook stores leads under |
+   | `CREDITEX_WEBHOOK_KEY` | not set | Secret key in the webhook URL (32+ characters). While unset, the webhook refuses every lead. |
    | `CREDITEX_GROUP_WAIT_SECONDS` | `60` | How long a submission's first lead waits for the others |
    | `CREDITEX_SIGNAL_URL` | not set | Where signals are sent. A secret: it may carry a token, and it is never logged. While unset, signals wait and are sent once it is set. |
 
-3. **HubSpot:** stage signals need `OUTCOME_SYNC_ENABLED=true` and deal pipeline names that name the
+4. **HubSpot:** stage signals need `OUTCOME_SYNC_ENABLED=true` and deal pipeline names that name the
    product.
 
 ## Operations

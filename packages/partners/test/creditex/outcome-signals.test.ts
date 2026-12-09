@@ -7,10 +7,10 @@
 import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createDestination, createOrganisation, createPlatform, type Actor } from "@lim/db";
-import { changedRemark } from "../src/handlers/creditex-signals.js";
-import { runOutcomeSync } from "../src/handlers/outcomes.js";
-import { createTestDatabase, testConfig, type TestDatabase } from "../../../test/helpers.js";
-import { FakeHubSpotCrm } from "../../../test/fake-hubspot-crm.js";
+import { changedRemark } from "../../src/index.js";
+import { runOutcomeSync } from "../../../../apps/worker/src/handlers/outcomes.js";
+import { createTestDatabase, testConfig, type TestDatabase } from "../../../../test/helpers.js";
+import { FakeHubSpotCrm } from "../../../../test/fake-hubspot-crm.js";
 
 const actor: Actor = { type: "system", label: "test" };
 const log = { info: () => {}, warn: () => {} };
