@@ -174,6 +174,10 @@ export interface LeadsTable {
   status_changed_at: Timestamp;
   consent_status: ConsentStatus;
   possible_duplicate_of: string | null;
+  /** What created an imported HubSpot Lead: a workflow name, or a record source (CRM_UI...). */
+  hubspot_created_by: string | null;
+  /** Set: a HubSpot Lead re-created for a customer who already had this lead; not counted. */
+  recreated_of: string | null;
   /** Leads from one form submission share this (Creditex: Submission_ID); null when alone. */
   group_key: string | null;
   first_name: string;

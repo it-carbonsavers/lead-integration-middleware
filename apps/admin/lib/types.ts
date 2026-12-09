@@ -14,6 +14,8 @@ export interface LeadRow {
   origin: "api" | "portal" | "hubspot_import";
   possible_duplicate_of: string | null;
   possible_duplicate: boolean;
+  /** Re-created by a HubSpot workflow: the customer's earlier lead from this source. */
+  recreated_of: string | null;
   transferred_at: string;
   received_at: string;
   delivered_at: string | null;

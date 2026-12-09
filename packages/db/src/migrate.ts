@@ -30,6 +30,7 @@ import * as m0021 from "./migrations/0021_lead_group_key.js";
 import * as m0022 from "./migrations/0022_partner_signals.js";
 import * as m0023 from "./migrations/0023_outcome_signal_dates.js";
 import * as m0024 from "./migrations/0024_deal_products.js";
+import * as m0025 from "./migrations/0025_recreated_hubspot_leads.js";
 
 export const MIGRATIONS: Record<string, Migration> = {
   "0001_foundation": m0001,
@@ -56,6 +57,7 @@ export const MIGRATIONS: Record<string, Migration> = {
   "0022_partner_signals": m0022,
   "0023_outcome_signal_dates": m0023,
   "0024_deal_products": m0024,
+  "0025_recreated_hubspot_leads": m0025,
 };
 
 const TABLE = "schema_migrations";

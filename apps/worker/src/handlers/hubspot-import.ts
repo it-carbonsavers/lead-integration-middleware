@@ -9,6 +9,11 @@
  * each run, so a run stays quick however many leads the source has. Leads this system delivered itself (they carry lim_lead_ref) are
  * skipped. Re-running is safe: a lead is only added once.
  *
+ * The portal's own workflows (retargeting, stale deals...) also create Leads for customers who
+ * already have one, copying the Lead Company. Such a Lead, created by anything other than the
+ * source's intake workflow (HUBSPOT_INTAKE_WORKFLOWS) for a customer who already has a lead from
+ * the source, is kept but marked as re-created (recreated_of): it is not counted as a new lead.
+ *
  * Runs at the start of every outcome sync, so it is off unless OUTCOME_SYNC_ENABLED is true.
  */
 
@@ -38,6 +43,8 @@ export interface ImportResult {
   added: number;
   /** Imported leads whose contact details were refreshed from HubSpot. */
   detailsUpdated?: number;
+  /** Leads newly marked (or unmarked) as re-created copies in this run. */
+  recreated?: number;
   error?: string;
 }
 
@@ -129,12 +136,21 @@ export async function importHubSpotLeads(deps: ImportDeps): Promise<ImportResult
               ...(f.contactId ? { contactId: f.contactId } : {}),
             }),
             origin: "hubspot_import",
+            hubspot_created_by: f.createdBy ?? UNKNOWN_CREATOR,
           })
           .onConflict((oc) => oc.columns(["platform_id", "external_lead_id"]).doNothing())
           .execute();
       }
       const detailsUpdated = await refreshContactDetails(db, config, reader, s.id);
-      results.push({ platform: s.code, found: found.length, added: fresh.length, detailsUpdated });
+      await fillCreators(db, reader, s.id);
+      const recreated = await markRecreated(db, s.id, config.HUBSPOT_INTAKE_WORKFLOWS);
+      results.push({
+        platform: s.code,
+        found: found.length,
+        added: fresh.length,
+        detailsUpdated,
+        recreated,
+      });
     } catch (err) {
       const code =
         err instanceof Error && "code" in err ? String((err as { code: unknown }).code) : "error";
@@ -143,6 +159,82 @@ export async function importHubSpotLeads(deps: ImportDeps): Promise<ImportResult
     }
   }
   return results;
+}
+
+/** Stored when HubSpot does not say what created a Lead, so it is not asked again. */
+const UNKNOWN_CREATOR = "UNKNOWN";
+
+/** Reads what created imported leads that do not record it yet (leads imported before it was kept). */
+async function fillCreators(
+  db: Kysely<Database>,
+  reader: HubSpotOutcomeReader,
+  platformId: string,
+): Promise<void> {
+  const rows = await db
+    .selectFrom("leads")
+    .select(["id", sql<string | null>`destination_ids->>'leadId'`.as("leadId")])
+    .where("platform_id", "=", platformId)
+    .where("origin", "=", "hubspot_import")
+    .where("hubspot_created_by", "is", null)
+    .execute();
+  const withLead = rows.filter((r): r is { id: string; leadId: string } => !!r.leadId);
+  if (withLead.length === 0) return;
+  const creators = await reader.readLeadCreators(withLead.map((r) => r.leadId));
+  for (const r of withLead) {
+    await db
+      .updateTable("leads")
+      .set({ hubspot_created_by: creators.get(r.leadId) ?? UNKNOWN_CREATOR })
+      .where("id", "=", r.id)
+      .execute();
+  }
+}
+
+/**
+ * Marks imported leads that are re-created copies: per HubSpot contact, the source's first lead
+ * counts; a later imported lead counts only when the intake workflow created it (the customer
+ * came in again). Anything else points at the first lead. Recomputed each run, so changing
+ * HUBSPOT_INTAKE_WORKFLOWS also corrects leads already marked. Returns how many leads changed.
+ */
+export async function markRecreated(
+  db: Kysely<Database>,
+  platformId: string,
+  intakeWorkflows: string[],
+): Promise<number> {
+  const intake = new Set(intakeWorkflows.map((w) => w.toLowerCase()));
+  const rows = await db
+    .selectFrom("leads")
+    .select([
+      "id",
+      "origin",
+      "hubspot_created_by",
+      "recreated_of",
+      sql<string | null>`destination_ids->>'contactId'`.as("contactId"),
+    ])
+    .where("platform_id", "=", platformId)
+    .orderBy("received_at")
+    .orderBy("id")
+    .execute();
+  const first = new Map<string, string>();
+  let changed = 0;
+  for (const r of rows) {
+    let of: string | null = null;
+    if (r.contactId) {
+      const earlier = first.get(r.contactId);
+      if (!earlier) first.set(r.contactId, r.id);
+      else if (
+        r.origin === "hubspot_import" &&
+        r.hubspot_created_by &&
+        r.hubspot_created_by !== UNKNOWN_CREATOR &&
+        !intake.has(r.hubspot_created_by.toLowerCase())
+      )
+        of = earlier;
+    }
+    if (of !== r.recreated_of) {
+      await db.updateTable("leads").set({ recreated_of: of }).where("id", "=", r.id).execute();
+      changed++;
+    }
+  }
+  return changed;
 }
 
 /**

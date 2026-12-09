@@ -130,7 +130,11 @@ export async function adminOverviewRoutes(app: FastifyInstance, opts: AdminRoute
     async (req) => {
       const a = req.admin!;
       const since = sql<Date>`now() - make_interval(days => ${req.query.days})`;
-      const base = () => baseLeadQuery(db, a).where("leads.received_at", ">=", since);
+      // Re-created HubSpot copies are left out (see leadFilterSchema.recreated).
+      const base = () =>
+        baseLeadQuery(db, a)
+          .where("leads.received_at", ">=", since)
+          .where("leads.recreated_of", "is", null);
       const [totals] = await base()
         .select([
           sql<number>`count(*)::int`.as("received"),
@@ -174,6 +178,7 @@ export async function adminOverviewRoutes(app: FastifyInstance, opts: AdminRoute
         .limit(6)
         .execute();
       const recent = await baseLeadQuery(db, a)
+        .where("leads.recreated_of", "is", null)
         .select([
           "leads.lead_ref",
           "leads.first_name",
