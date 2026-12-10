@@ -55,6 +55,8 @@ const nextConfig: NextConfig = {
           { key: "X-Content-Type-Options", value: "nosniff" },
           { key: "Referrer-Policy", value: "no-referrer" },
           { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=()" },
+          // Private portal: search engines must not list any page or file.
+          { key: "X-Robots-Tag", value: "noindex, nofollow" },
         ],
       },
     ];
