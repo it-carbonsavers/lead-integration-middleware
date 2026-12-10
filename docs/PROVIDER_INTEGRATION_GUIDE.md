@@ -94,7 +94,7 @@ The field list is the current working assumption and will be confirmed with the 
 
 ```json
 {
-  "type": "https://lead-integration-middleware/problems/validation",
+  "type": "https://leadsapi.carbonsavers.com.au/problems/validation",
   "title": "Request failed validation",
   "status": 422,
   "errors": [{ "path": "customer.phone", "code": "invalid_phone" }],
