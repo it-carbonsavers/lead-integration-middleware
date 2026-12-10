@@ -359,9 +359,14 @@ async function saveOutcome(
         }
       : {};
 
-  // Product and campaign (HubSpot Lead, else contact); kept as they were if not read.
+  // Product, campaign and sub-method (see segmentFields); kept as they were if not read.
   const contactSide = o.fieldsRead
-    ? { products: o.products, campaigns: o.campaigns, retargeting: o.retargeting }
+    ? {
+        products: o.products,
+        campaigns: o.campaigns,
+        retargeting: o.retargeting,
+        source_sub_method: o.sourceSubMethod,
+      }
     : {};
 
   const values = { ...leadSide, ...dealSide, ...contactSide };

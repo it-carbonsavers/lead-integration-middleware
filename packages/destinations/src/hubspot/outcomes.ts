@@ -82,6 +82,8 @@ export interface LeadOutcomeRead {
   campaigns: string[];
   /** A campaign other than Referral is applied: the lead is a retargeting lead. */
   retargeting: boolean;
+  /** "Lead Source Sub-Method" on the HubSpot Lead (Google, Meta, Referral...). */
+  sourceSubMethod: string | null;
 }
 
 /** An existing HubSpot Lead found by its "Lead Company" value. */
@@ -147,6 +149,7 @@ const LEAD_PROPERTIES = [
   "activities_interested",
   "activity_interested_raw",
   "applied_campaign_discount",
+  "lead_source_sub_method",
   "hs_pipeline_stage",
   "hs_lead_disqualification_reason",
   "hs_calls_attempted_count",
@@ -614,14 +617,24 @@ function options(v: string | null | undefined, sep: RegExp = /;/): string[] {
 }
 
 /**
- * Product: from the HubSpot Lead, else from its contact. Campaign: from the Lead only, because a
- * contact keeps the campaign of an earlier lead, which would mark a new lead as retargeting.
+ * Product: from the HubSpot Lead, else from its contact. Campaign and sub-method: from the Lead
+ * only, because a contact keeps the values of an earlier lead (a new lead would look retargeted).
  */
 export function segmentFields(
   lead: HsObject | undefined,
   contact: HsObject | undefined,
-): Pick<LeadOutcomeRead, "fieldsRead" | "products" | "campaigns" | "retargeting"> {
-  if (!lead) return { fieldsRead: false, products: [], campaigns: [], retargeting: false };
+): Pick<
+  LeadOutcomeRead,
+  "fieldsRead" | "products" | "campaigns" | "retargeting" | "sourceSubMethod"
+> {
+  if (!lead)
+    return {
+      fieldsRead: false,
+      products: [],
+      campaigns: [],
+      retargeting: false,
+      sourceSubMethod: null,
+    };
   const field = (name: string, sep?: RegExp) => {
     const own = options(lead.properties[name], sep);
     return own.length ? own : options(contact?.properties[name], sep);
@@ -634,6 +647,7 @@ export function segmentFields(
     products,
     campaigns,
     retargeting: campaigns.some((x) => !/referral/i.test(x)),
+    sourceSubMethod: lead.properties.lead_source_sub_method?.trim() || null,
   };
 }
 

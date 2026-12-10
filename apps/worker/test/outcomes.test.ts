@@ -121,6 +121,7 @@ describe("runOutcomeSync", () => {
       hs_calls_attempted_count: "2",
       hs_calls_connected_count: "1",
       activities_interested: "Solar;Battery",
+      lead_source_sub_method: "Google",
     });
     fake.deals.set("500", {
       pipeline: "p-assess",
@@ -162,6 +163,7 @@ describe("runOutcomeSync", () => {
       products: ["Solar", "Battery"],
       campaigns: [],
       retargeting: false,
+      source_sub_method: "Google",
     });
     expect(o!.sold_at).not.toBeNull();
     // Every deal of the lead is kept, linked to the lead, with its own values.
