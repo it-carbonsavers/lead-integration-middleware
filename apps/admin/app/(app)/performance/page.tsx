@@ -59,7 +59,7 @@ interface Summary {
   lost_reasons: { reason: string; n: number }[];
   disqualification_reasons: { reason: string; n: number }[];
   campaigns: string[];
-  sub_methods: string[];
+  sub_methods: { value: string; label: string }[];
   by_product: ProductRow[];
   lead_types: { new: number; retargeting: number };
   sync: { enabled: boolean; last_run_at: string | null; deals_unreadable: string | null };
@@ -266,13 +266,17 @@ function View() {
             aria-label="Lead Source Sub-Method"
           >
             <option value="">All sub-methods</option>
-            {[...new Set([...(summary.data?.sub_methods ?? []), subMethod])]
-              .filter(Boolean)
-              .map((x) => (
-                <option key={x} value={x}>
-                  {x}
-                </option>
-              ))}
+            {summary.data?.sub_methods.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+            {/* A value from the address that is no longer offered still shows as picked. */}
+            {subMethod &&
+              summary.data &&
+              !summary.data.sub_methods.some((o) => o.value === subMethod) && (
+                <option value={subMethod}>{subMethod}</option>
+              )}
           </Select>
         )}
         <Select

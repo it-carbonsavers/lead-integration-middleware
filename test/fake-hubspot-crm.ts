@@ -21,6 +21,9 @@ export class FakeHubSpotCrm {
   searchLimit = 10_000;
   /** HTTP status to return for deal and association reads (e.g. 403 when the scope is missing). */
   dealsStatus = 200;
+  /** Options of the Lead's lead_source_sub_method property (null: the property read fails). */
+  subMethodOptions:
+    { label: string; value: string; displayOrder?: number; hidden?: boolean }[] | null = [];
 
   leadPipelines = [
     {
@@ -68,6 +71,10 @@ export class FakeHubSpotCrm {
       return json(200, { results: this.leadPipelines });
     if (method === "GET" && p === "/crm/v3/pipelines/deals")
       return json(200, { results: this.dealPipelines });
+    if (method === "GET" && p === "/crm/v3/properties/leads/lead_source_sub_method")
+      return this.subMethodOptions
+        ? json(200, { name: "lead_source_sub_method", options: this.subMethodOptions })
+        : json(403, { category: "MISSING_SCOPES" });
 
     const ids = ((body?.inputs ?? []) as { id: string }[]).map((i) => i.id);
     const searchOf = /^\/crm\/v3\/objects\/(leads|contacts|deals)\/search$/.exec(p)?.[1];

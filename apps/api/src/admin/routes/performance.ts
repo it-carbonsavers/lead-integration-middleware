@@ -333,6 +333,36 @@ export async function adminPerformanceRoutes(app: FastifyInstance, opts: AdminRo
     };
   };
 
+  /**
+   * The sub-method filter's options: the HubSpot property's own options, in HubSpot's order (the
+   * outcome sync reads them on every run), then values still on leads that HubSpot no longer
+   * offers, then "Not set".
+   */
+  const subMethodOptions = async (): Promise<{ value: string; label: string }[]> => {
+    const s = await db
+      .selectFrom("service_status")
+      .select(sql<unknown>`detail->'subMethodOptions'`.as("options"))
+      .where("name", "=", "outcome-sync")
+      .executeTakeFirst();
+    const fromHubSpot = Array.isArray(s?.options)
+      ? (s.options as { value: string; label: string }[])
+      : [];
+    const known = new Set(fromHubSpot.map((o) => o.value));
+    const stored = await db
+      .selectFrom("lead_outcomes")
+      .select("source_sub_method")
+      .distinct()
+      .where("source_sub_method", "is not", null)
+      .orderBy("source_sub_method")
+      .limit(200)
+      .execute();
+    const older = stored
+      .map((r) => r.source_sub_method!)
+      .filter((v) => !known.has(v))
+      .map((v) => ({ value: v, label: v }));
+    return [...fromHubSpot, ...older, { value: NO_SUB_METHOD, label: NO_SUB_METHOD }];
+  };
+
   r.get(
     "/performance/summary",
     { preHandler: pre, schema: { querystring: performanceQuery } },
@@ -374,19 +404,7 @@ export async function adminPerformanceRoutes(app: FastifyInstance, opts: AdminRo
       const campaigns = campaignRows
         .map((c) => c.campaign)
         .sort((a, b) => Number(a === NO_CAMPAIGN) - Number(b === NO_CAMPAIGN));
-      // Sub-methods seen with the other filters applied; "Not set" goes last.
-      const subMethodRows = await base(
-        { ...q, sub_method: undefined, outcome: undefined },
-        req.admin!,
-      )
-        .select(sql<string>`coalesce(o.source_sub_method, ${NO_SUB_METHOD})`.as("sub_method"))
-        .distinct()
-        .orderBy(sql`1`)
-        .limit(200)
-        .execute();
-      const subMethods = subMethodRows
-        .map((s) => s.sub_method)
-        .sort((a, b) => Number(a === NO_SUB_METHOD) - Number(b === NO_SUB_METHOD));
+      const subMethods = isProviderUser(req.admin!) ? [] : await subMethodOptions();
       // One row per product (a lead interested in several products counts under each).
       const byProduct = await base({ ...q, product: undefined }, req.admin!)
         .innerJoin(productOf.as("product"), (j) => j.onTrue())
@@ -411,7 +429,7 @@ export async function adminPerformanceRoutes(app: FastifyInstance, opts: AdminRo
         disqualification_reasons: disqualified,
         campaigns,
         // HubSpot marketing detail: staff only.
-        sub_methods: isProviderUser(req.admin!) ? [] : subMethods,
+        sub_methods: subMethods,
         by_product: byProduct.map((row) => ({ ...row, ...rates(row as FunnelRow) })),
         lead_types: types ?? { new: 0, retargeting: 0 },
         sync: await syncStatus(isProviderUser(req.admin!)),

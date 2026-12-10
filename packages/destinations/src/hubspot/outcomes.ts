@@ -99,6 +99,15 @@ export interface CompanyLead {
 
 const SOURCE_PROPS = ["hs_object_source", "hs_object_source_detail_1"];
 
+/** The HubSpot Lead property behind the Performance sub-method filter. */
+const SUB_METHOD_PROPERTY = "lead_source_sub_method";
+
+/** One option of a HubSpot dropdown property. */
+export interface PropertyOption {
+  value: string;
+  label: string;
+}
+
 /** A workflow's name when a workflow created the record, else HubSpot's record source. */
 function createdByOf(p: Record<string, string | null | undefined>): string | null {
   const source = text(p["hs_object_source"]);
@@ -149,7 +158,7 @@ const LEAD_PROPERTIES = [
   "activities_interested",
   "activity_interested_raw",
   "applied_campaign_discount",
-  "lead_source_sub_method",
+  SUB_METHOD_PROPERTY,
   "hs_pipeline_stage",
   "hs_lead_disqualification_reason",
   "hs_calls_attempted_count",
@@ -429,6 +438,21 @@ export class HubSpotOutcomeReader {
 
   /** Contact details for these contact ids (read-only batch read). Missing contacts are left out. */
   /** What created each Lead (see CompanyLead.createdBy). Leads HubSpot no longer has are left out. */
+  /**
+   * The dropdown options of the Lead's "Lead Source Sub-Method" property, in HubSpot's order.
+   * Hidden options are left out, so the list follows whatever is set up in HubSpot.
+   */
+  async readSubMethodOptions(): Promise<PropertyOption[]> {
+    this.client.guard();
+    const res = await this.client.request<{
+      options?: { label: string; value: string; displayOrder?: number; hidden?: boolean }[];
+    }>("GET", `/crm/v3/properties/leads/${SUB_METHOD_PROPERTY}`);
+    return (res.options ?? [])
+      .filter((o) => !o.hidden && o.value)
+      .sort((a, b) => (a.displayOrder ?? 0) - (b.displayOrder ?? 0))
+      .map((o) => ({ value: o.value, label: o.label || o.value }));
+  }
+
   async readLeadCreators(leadIds: string[]): Promise<Map<string, string | null>> {
     this.client.guard();
     const leads = await this.batchRead("leads", leadIds, SOURCE_PROPS);

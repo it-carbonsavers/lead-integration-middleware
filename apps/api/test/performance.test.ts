@@ -550,14 +550,35 @@ describe("product and lead type", () => {
     await lead("PRVB", { lead_stage: "New", source_sub_method: "Meta" }, "SubM");
     await lead("PRVB", { lead_stage: "New" }, "SubM");
 
+    const names = (list: { value: string; label: string }[]) => list.map((o) => o.label);
+    // Before the sync has read HubSpot's options: the values on leads, then "Not set".
     const s = (await get(staff, "/performance/summary?campaign=SubM")).json();
-    expect(s.sub_methods).toEqual(["Google", "Meta", "Not set"]);
+    expect(names(s.sub_methods)).toEqual(["Google", "Meta", "Not set"]);
+    // Once read: every HubSpot option in HubSpot's order, even with no leads yet, then values
+    // HubSpot no longer offers ("Meta" here), then "Not set".
+    const options = [
+      { value: "CS Website", label: "CS Website" },
+      { value: "Google", label: "Google" },
+      { value: "ChatGPT", label: "ChatGPT" },
+    ];
+    await t.db
+      .insertInto("service_status")
+      .values({ name: "outcome-sync", detail: JSON.stringify({ subMethodOptions: options }) })
+      .onConflict((oc) =>
+        oc.column("name").doUpdateSet({ detail: JSON.stringify({ subMethodOptions: options }) }),
+      )
+      .execute();
     const google = (
       await get(staff, "/performance/summary?campaign=SubM&sub_method=Google")
     ).json();
     expect(google.totals).toMatchObject({ received: 2, sold: 1 });
-    // The list keeps every sub-method while one is picked.
-    expect(google.sub_methods).toEqual(["Google", "Meta", "Not set"]);
+    expect(names(google.sub_methods)).toEqual([
+      "CS Website",
+      "Google",
+      "ChatGPT",
+      "Meta",
+      "Not set",
+    ]);
     const notSet = (
       await get(staff, "/performance/summary?campaign=SubM&sub_method=Not%20set")
     ).json();

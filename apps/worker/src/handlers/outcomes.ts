@@ -30,6 +30,7 @@ import {
   type AdapterDeps,
   type LeadOutcomeRead,
   type OutcomeLookup,
+  type PropertyOption,
 } from "@lim/destinations";
 import { creditexPlatformId, productsInPipeline, raiseCreditexSignals } from "@lim/partners";
 import { importHubSpotLeads, type ImportResult } from "./hubspot-import.js";
@@ -67,6 +68,11 @@ export interface OutcomeSyncResult {
   /** Leads are still waiting to be read: run again straight away. */
   more: boolean;
   cursors: Record<string, Cursor>;
+  /**
+   * Options of the HubSpot Lead's "Lead Source Sub-Method", for the Performance filter. Read on
+   * every run, so options added in HubSpot appear on their own; the last list read is kept.
+   */
+  subMethodOptions: PropertyOption[] | null;
 }
 
 /** Changes are searched from a little before the last check, for clock differences. */
@@ -82,9 +88,9 @@ export async function runOutcomeSync(deps: OutcomeSyncDeps): Promise<OutcomeSync
     .select("detail")
     .where("name", "=", "outcome-sync")
     .executeTakeFirst();
-  const cursors = {
-    ...((previous?.detail as { cursors?: Record<string, Cursor> } | undefined)?.cursors ?? {}),
-  };
+  const before = previous?.detail as
+    { cursors?: Record<string, Cursor>; subMethodOptions?: PropertyOption[] | null } | undefined;
+  const cursors = { ...(before?.cursors ?? {}) };
   const result: OutcomeSyncResult = {
     status: "done",
     mode: null,
@@ -97,6 +103,7 @@ export async function runOutcomeSync(deps: OutcomeSyncDeps): Promise<OutcomeSync
     imported: [],
     more: false,
     cursors,
+    subMethodOptions: before?.subMethodOptions ?? null,
   };
   if (!config.OUTCOME_SYNC_ENABLED) {
     await touchServiceStatus(db, "outcome-sync", { ...result, status: "disabled" });
@@ -112,11 +119,21 @@ export async function runOutcomeSync(deps: OutcomeSyncDeps): Promise<OutcomeSync
     .where("type", "=", "hubspot")
     .execute();
   const night = isNight(now, config.REPORT_TIMEZONE);
+  let subMethodsRead = false;
 
   for (const destination of destinations) {
     const reader = createOutcomeReader(destination, { config, ...deps.adapterDeps });
     if (!reader) continue;
     const destinationId = destination.id;
+    if (!subMethodsRead) {
+      try {
+        result.subMethodOptions = await reader.readSubMethodOptions();
+        subMethodsRead = true;
+      } catch (err) {
+        const code = err instanceof Error && "code" in err ? String(err.code) : "error";
+        deps.log.warn({ destinationId, code }, "could not read the Lead Source Sub-Method options");
+      }
+    }
     const cursor = cursors[destinationId] ?? {};
     const roundStartedAt = cursor.roundStartedAt ?? now.toISOString();
 

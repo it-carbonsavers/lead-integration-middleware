@@ -114,6 +114,41 @@ describe("runOutcomeSync", () => {
     expect(fake.calls).toHaveLength(0);
   });
 
+  it("reads the Lead Source Sub-Method options from HubSpot and keeps the last list read", async () => {
+    const fake = new FakeHubSpotCrm();
+    fake.subMethodOptions = [
+      { label: "Meta", value: "Meta", displayOrder: 2 },
+      { label: "CS Website", value: "CS Website", displayOrder: 0 },
+      { label: "Old option", value: "Old option", displayOrder: 1, hidden: true },
+      { label: "Google", value: "Google", displayOrder: 1 },
+    ];
+    const r = await runOutcomeSync(deps(fake));
+    const expected = [
+      { value: "CS Website", label: "CS Website" },
+      { value: "Google", label: "Google" },
+      { value: "Meta", label: "Meta" },
+    ];
+    expect(r.subMethodOptions).toEqual(expected);
+    const saved = async () =>
+      (
+        await t.db
+          .selectFrom("service_status")
+          .select("detail")
+          .where("name", "=", "outcome-sync")
+          .executeTakeFirstOrThrow()
+      ).detail as { subMethodOptions: unknown };
+    expect((await saved()).subMethodOptions).toEqual(expected);
+
+    // A new option added in HubSpot appears on the next run.
+    fake.subMethodOptions.push({ label: "New Channel", value: "New Channel", displayOrder: 9 });
+    expect((await runOutcomeSync(deps(fake))).subMethodOptions).toHaveLength(4);
+
+    // When HubSpot refuses the read, the last list is kept.
+    fake.subMethodOptions = null;
+    expect((await runOutcomeSync(deps(fake))).subMethodOptions).toHaveLength(4);
+    expect((await saved()).subMethodOptions).toHaveLength(4);
+  });
+
   it("stores outcomes only for this database's HubSpot-delivered leads", async () => {
     const fake = new FakeHubSpotCrm();
     fake.leads.set("10", {
