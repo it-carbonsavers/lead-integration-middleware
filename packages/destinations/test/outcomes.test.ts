@@ -262,10 +262,12 @@ describe("HubSpot outcome reader", () => {
       ...fake.leads.get("10"),
       activities_interested: "Solar;Battery",
       applied_campaign_discount: "Referral Campaign",
+      lead_source_sub_method: "Google",
     });
     fake.contacts.set("c1", {
       activities_interested: "HVAC",
       applied_campaign_discount: "Retargeting Campaign",
+      lead_source_sub_method: "Meta",
     });
     // Lead 11 has none: the contact's products are used (raw text when nothing is picked), but not
     // its campaign, which belongs to an earlier lead.
@@ -273,6 +275,7 @@ describe("HubSpot outcome reader", () => {
       activities_interested: "",
       activity_interested_raw: "HVAC, Solar",
       applied_campaign_discount: "Referral Campaign;Retargeting Campaign",
+      lead_source_sub_method: "Meta",
     });
     const { outcomes } = await reader(fake).read([
       { hubspotLeadId: "10", contactId: "c1", receivedAt: received },
@@ -284,13 +287,21 @@ describe("HubSpot outcome reader", () => {
       products: ["Solar", "Battery"],
       campaigns: ["Referral Campaign"],
       retargeting: false,
+      sourceSubMethod: "Google",
     });
+    // The contact's sub-method belongs to an earlier lead too.
     expect(outcomes[1]).toMatchObject({
       products: ["HVAC", "Solar"],
       campaigns: [],
       retargeting: false,
+      sourceSubMethod: null,
     });
-    expect(outcomes[2]).toMatchObject({ missing: true, fieldsRead: false, products: [] });
+    expect(outcomes[2]).toMatchObject({
+      missing: true,
+      fieldsRead: false,
+      products: [],
+      sourceSubMethod: null,
+    });
 
     // A retargeting campaign on the lead itself marks it retargeting.
     fake.leads.set("11", {

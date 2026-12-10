@@ -59,6 +59,7 @@ interface Summary {
   lost_reasons: { reason: string; n: number }[];
   disqualification_reasons: { reason: string; n: number }[];
   campaigns: string[];
+  sub_methods: string[];
   by_product: ProductRow[];
   lead_types: { new: number; retargeting: number };
   sync: { enabled: boolean; last_run_at: string | null; deals_unreadable: string | null };
@@ -105,6 +106,7 @@ function View() {
   const platform = params.get("platform") ?? "";
   const campaign = params.get("campaign") ?? "";
   const product = params.get("product") ?? "";
+  const subMethod = params.get("sub_method") ?? "";
   const leadType = params.get("lead_type") ?? "new";
   const sort = params.get("sort") ?? "conversion";
   const qs = new URLSearchParams({
@@ -113,6 +115,7 @@ function View() {
     ...(platform ? { platform } : {}),
     ...(campaign ? { campaign } : {}),
     ...(product ? { product } : {}),
+    ...(subMethod ? { sub_method: subMethod } : {}),
     lead_type: leadType,
   }).toString();
 
@@ -253,6 +256,23 @@ function View() {
                 {s.name}
               </option>
             ))}
+          </Select>
+        )}
+        {!provider && (
+          <Select
+            className="w-56"
+            value={subMethod}
+            onChange={(e) => set({ sub_method: e.target.value || null })}
+            aria-label="Lead Source Sub-Method"
+          >
+            <option value="">All sub-methods</option>
+            {[...new Set([...(summary.data?.sub_methods ?? []), subMethod])]
+              .filter(Boolean)
+              .map((x) => (
+                <option key={x} value={x}>
+                  {x}
+                </option>
+              ))}
           </Select>
         )}
         <Select

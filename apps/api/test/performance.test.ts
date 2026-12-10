@@ -269,6 +269,7 @@ describe("performance reports", () => {
 
     const summary = (await get(provider, "/performance/summary")).json();
     expect(summary.totals).toMatchObject({ received: 5, sold: 2, sale_value: 9000 });
+    expect(summary.sub_methods).toEqual([]);
     expect(summary.sync.deals_unreadable).toBeNull();
     // Asking for another source changes nothing: the provider's scope always applies.
     expect((await get(provider, "/performance/summary?platform=PRVB")).json().totals.received).toBe(
@@ -537,6 +538,41 @@ describe("product and lead type", () => {
     const prodCol = head.indexOf("products");
     expect(rows.filter((r) => r[typeCol] === "retargeting")).toHaveLength(1);
     expect(rows.map((r) => r[prodCol]).sort()).toEqual(["", "HVAC", "Solar", "Solar; Battery"]);
+  });
+
+  it("filters by the HubSpot Lead Source Sub-Method", async () => {
+    await lead("PRVB", { lead_stage: "New", source_sub_method: "Google" }, "SubM");
+    await lead(
+      "PRVB",
+      { lead_stage: "Qualified [Create Deal]", sold: true, source_sub_method: "Google" },
+      "SubM",
+    );
+    await lead("PRVB", { lead_stage: "New", source_sub_method: "Meta" }, "SubM");
+    await lead("PRVB", { lead_stage: "New" }, "SubM");
+
+    const s = (await get(staff, "/performance/summary?campaign=SubM")).json();
+    expect(s.sub_methods).toEqual(["Google", "Meta", "Not set"]);
+    const google = (
+      await get(staff, "/performance/summary?campaign=SubM&sub_method=Google")
+    ).json();
+    expect(google.totals).toMatchObject({ received: 2, sold: 1 });
+    // The list keeps every sub-method while one is picked.
+    expect(google.sub_methods).toEqual(["Google", "Meta", "Not set"]);
+    const notSet = (
+      await get(staff, "/performance/summary?campaign=SubM&sub_method=Not%20set")
+    ).json();
+    expect(notSet.totals.received).toBe(1);
+    expect(
+      (await get(staff, "/performance/leads?campaign=SubM&sub_method=Meta")).json().total,
+    ).toBe(1);
+
+    const csv = (await get(staff, "/performance/export.csv?campaign=SubM&sub_method=Google")).body
+      .trim()
+      .split("\r\n");
+    const head = csv[0]!.split(",");
+    const col = head.indexOf("lead_source_sub_method");
+    expect(col).toBeGreaterThan(-1);
+    expect(csv.slice(1).map((l) => l.split(",")[col])).toEqual(["Google", "Google"]);
   });
 
   it("filters by HubSpot's Applied Campaign/Discount as well as the provider's campaign", async () => {
