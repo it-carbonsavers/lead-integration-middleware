@@ -394,6 +394,8 @@ export interface LeadOutcomesTable {
   campaigns: Generated<string[]>;
   /** A campaign other than Referral is applied: a retargeting lead. */
   retargeting: Generated<boolean>;
+  /** The HubSpot Lead's "Lead Source Sub-Method" (Google, Meta, Referral...). */
+  source_sub_method: string | null;
   synced_at: Timestamp;
   created_at: CreatedAt;
 }

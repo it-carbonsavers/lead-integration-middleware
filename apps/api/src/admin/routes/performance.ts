@@ -49,11 +49,15 @@ const LEAD_TYPES = ["new", "retargeting", "all"] as const;
 const NO_PRODUCT = "Not set";
 /** Leads with neither a provider campaign nor an Applied Campaign/Discount in HubSpot. */
 const NO_CAMPAIGN = "No campaign";
+/** Leads whose HubSpot Lead has no Lead Source Sub-Method. */
+const NO_SUB_METHOD = "Not set";
 
 const performanceQuery = leadFilterSchema.pick({ from: true, to: true, platform: true }).extend({
   campaign: z.string().trim().max(200).optional(),
   outcome: z.enum(OUTCOMES).optional(),
   product: z.string().trim().max(200).optional(),
+  /** HubSpot Lead Source Sub-Method. */
+  sub_method: z.string().trim().max(200).optional(),
   // Retargeting leads are shown apart so a returning customer is not counted twice.
   lead_type: z.enum(LEAD_TYPES).default("new"),
 });
@@ -123,7 +127,7 @@ const creditedOutcomes = sql`(
   )
   SELECT x.lead_id, x.hubspot_lead_id, x.missing, x.lead_stage_id, x.lead_stage,
     x.lead_stage_changed_at, x.disqualification_reason, x.calls_attempted, x.calls_connected,
-    x.synced_at, x.created_at, x.products, x.campaigns, x.retargeting,
+    x.synced_at, x.created_at, x.products, x.campaigns, x.retargeting, x.source_sub_method,
     CASE WHEN x.credited THEN x.deal_count ELSE 0 END AS deal_count,
     CASE WHEN x.credited THEN x.deal_id END AS deal_id,
     CASE WHEN x.credited THEN x.deal_pipeline END AS deal_pipeline,
@@ -300,6 +304,11 @@ export async function adminPerformanceRoutes(app: FastifyInstance, opts: AdminRo
           ? sql<boolean>`coalesce(cardinality(o.products), 0) = 0`
           : sql<boolean>`${q.product} = ANY(o.products)`,
       );
+    if (q.sub_method)
+      qb =
+        q.sub_method === NO_SUB_METHOD
+          ? qb.where("o.source_sub_method", "is", null)
+          : qb.where("o.source_sub_method", "=", q.sub_method);
     return qb;
   };
 
@@ -365,6 +374,19 @@ export async function adminPerformanceRoutes(app: FastifyInstance, opts: AdminRo
       const campaigns = campaignRows
         .map((c) => c.campaign)
         .sort((a, b) => Number(a === NO_CAMPAIGN) - Number(b === NO_CAMPAIGN));
+      // Sub-methods seen with the other filters applied; "Not set" goes last.
+      const subMethodRows = await base(
+        { ...q, sub_method: undefined, outcome: undefined },
+        req.admin!,
+      )
+        .select(sql<string>`coalesce(o.source_sub_method, ${NO_SUB_METHOD})`.as("sub_method"))
+        .distinct()
+        .orderBy(sql`1`)
+        .limit(200)
+        .execute();
+      const subMethods = subMethodRows
+        .map((s) => s.sub_method)
+        .sort((a, b) => Number(a === NO_SUB_METHOD) - Number(b === NO_SUB_METHOD));
       // One row per product (a lead interested in several products counts under each).
       const byProduct = await base({ ...q, product: undefined }, req.admin!)
         .innerJoin(productOf.as("product"), (j) => j.onTrue())
@@ -388,6 +410,8 @@ export async function adminPerformanceRoutes(app: FastifyInstance, opts: AdminRo
         lost_reasons: lostReasons,
         disqualification_reasons: disqualified,
         campaigns,
+        // HubSpot marketing detail: staff only.
+        sub_methods: isProviderUser(req.admin!) ? [] : subMethods,
         by_product: byProduct.map((row) => ({ ...row, ...rates(row as FunnelRow) })),
         lead_types: types ?? { new: 0, retargeting: 0 },
         sync: await syncStatus(isProviderUser(req.admin!)),
@@ -538,6 +562,7 @@ export async function adminPerformanceRoutes(app: FastifyInstance, opts: AdminRo
           "o.deal_ids",
           sql<string | null>`array_to_string(o.products, '; ')`.as("products"),
           sql<string | null>`array_to_string(o.campaigns, '; ')`.as("campaigns"),
+          "o.source_sub_method",
           sql<string>`CASE WHEN o.retargeting THEN 'retargeting' ELSE 'new' END`.as("lead_type"),
           sql<string | null>`to_char(o.synced_at AT TIME ZONE ${tz}, 'YYYY-MM-DD HH24:MI')`.as(
             "updated",
@@ -556,6 +581,7 @@ export async function adminPerformanceRoutes(app: FastifyInstance, opts: AdminRo
         "lead_type",
         "products",
         "applied_campaigns",
+        "lead_source_sub_method",
         "received",
         "outcome",
         "lead_stage",
@@ -584,6 +610,7 @@ export async function adminPerformanceRoutes(app: FastifyInstance, opts: AdminRo
             row.lead_type,
             row.products,
             row.campaigns,
+            row.source_sub_method,
             row.received,
             row.outcome,
             row.lead_stage,
