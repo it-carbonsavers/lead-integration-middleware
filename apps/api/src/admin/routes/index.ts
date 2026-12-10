@@ -108,7 +108,7 @@ export async function adminRoutes(app: FastifyInstance, opts: AdminRouteOptions)
       });
       if (!result) {
         return reply.code(401).type("application/problem+json").send({
-          type: "https://lead-integration-middleware/problems/unauthorized",
+          type: "https://leadsapi.carbonsavers.com.au/problems/unauthorized",
           title: "Invalid email or password, or the account is temporarily locked",
           status: 401,
           request_id: req.id,
