@@ -9,7 +9,7 @@ import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from
 import { hasZodFastifySchemaValidationErrors } from "fastify-type-provider-zod";
 import { ProblemError, problems, type FieldError } from "@lim/core";
 
-const PROBLEM_BASE = "https://lead-integration-middleware/problems/";
+const PROBLEM_BASE = "https://leadsapi.carbonsavers.com.au/problems/";
 
 export function sendProblem(request: FastifyRequest, reply: FastifyReply, problem: ProblemError) {
   if (problem.extras.retryAfterSeconds !== undefined) {
