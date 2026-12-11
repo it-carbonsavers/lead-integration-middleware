@@ -607,4 +607,39 @@ describe("product and lead type", () => {
     const spring = (await get(staff, "/performance/summary?campaign=Spring&lead_type=all")).json();
     expect(spring.totals.received).toBeGreaterThan(0);
   });
+
+  it("counts a re-created Lead as retargeting when it has a retargeting campaign, else not at all", async () => {
+    // A HubSpot workflow re-created Leads for a customer who already had one.
+    const original = await lead("PRVA", { lead_stage: "Connected", products: ["Recreated Test"] });
+    const recreated = async (outcome: Record<string, unknown>) => {
+      const ref = await lead("PRVA", outcome);
+      const orig = await t.db
+        .selectFrom("leads")
+        .select("id")
+        .where("lead_ref", "=", original)
+        .executeTakeFirstOrThrow();
+      await t.db
+        .updateTable("leads")
+        .set({ campaign: null, recreated_of: orig.id })
+        .where("lead_ref", "=", ref)
+        .execute();
+    };
+    await recreated({
+      lead_stage: "New",
+      products: ["Recreated Test"],
+      campaigns: ["Retargeting - Sale Cancelled"],
+      retargeting: true,
+    });
+    // A stale-deal copy with no campaign stays out.
+    await recreated({ lead_stage: "New", products: ["Recreated Test"] });
+
+    const q = "/performance/summary?product=Recreated%20Test";
+    const fresh = (await get(staff, `${q}&lead_type=new`)).json();
+    expect(fresh.totals.received).toBe(1);
+    expect(fresh.lead_types).toEqual({ new: 1, retargeting: 1 });
+    const again = (await get(staff, `${q}&lead_type=retargeting`)).json();
+    expect(again.totals.received).toBe(1);
+    expect(again.campaigns).toEqual(["Retargeting - Sale Cancelled"]);
+    expect((await get(staff, `${q}&lead_type=all`)).json().totals.received).toBe(2);
+  });
 });

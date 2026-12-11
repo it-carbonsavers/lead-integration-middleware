@@ -280,13 +280,23 @@ export async function adminPerformanceRoutes(app: FastifyInstance, opts: AdminRo
   const base = (q: PerformanceQuery, admin: AdminContext): PerfQB => {
     let qb = applyLeadFilters(
       baseLeadQuery(db, admin),
-      { from: q.from, to: q.to, platform: q.platform, dateField: "received_at", status: [] },
+      {
+        from: q.from,
+        to: q.to,
+        platform: q.platform,
+        dateField: "received_at",
+        status: [],
+        recreated: "show",
+      },
       config,
     ).leftJoin(creditedOutcomes.as("o"), (j) =>
       j.onRef(sql.ref("o.lead_id"), "=", sql.ref("leads.id")),
     ) as unknown as PerfQB;
     // Only leads that went to a destination can have an outcome.
     qb = qb.where("leads.status", "=", "delivered");
+    // A Lead a HubSpot workflow re-created for an existing customer is not a new lead. It counts
+    // only when it carries a retargeting campaign: then it is a retargeting lead.
+    qb = qb.where(sql<boolean>`(leads.recreated_of IS NULL OR coalesce(o.retargeting, false))`);
     if (q.campaign)
       qb = qb.where(
         q.campaign === NO_CAMPAIGN
