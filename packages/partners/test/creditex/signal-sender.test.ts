@@ -184,13 +184,21 @@ describe("send-partner-signals", () => {
         crediteX_ref_id: lead.ref,
         signal: "LEAD_ACCEPTED",
         signal_time: "2026-12-01T13:20:00+11:00",
+        amount: "",
+        event_date: "",
+        reason: "",
         partner_status: "Lead created",
+        remarks: "",
       },
       {
         crediteX_ref_id: lead.ref,
         signal: "CONTACTED",
         signal_time: "2026-12-01T14:05:00+11:00",
+        amount: "",
+        event_date: "",
+        reason: "",
         partner_status: "Contact made",
+        remarks: "",
       },
     ]);
     const rows = await signalsOf(lead.id);

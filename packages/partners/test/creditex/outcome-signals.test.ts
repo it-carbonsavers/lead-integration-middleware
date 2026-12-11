@@ -94,14 +94,27 @@ async function sync(fake: FakeHubSpotCrm) {
   });
 }
 
-const signals = (leadId: string) =>
-  t.db
-    .selectFrom("partner_signals")
-    .select(["signal", "signal_time", "payload", "status"])
-    .where("lead_id", "=", leadId)
-    .orderBy("signal_time")
-    .orderBy("created_at")
-    .execute();
+/**
+ * The fields a body carries, for comparing values: empty ones left out and the amount as a number
+ * (signal-body.test.ts checks the exact text Creditex receives).
+ */
+const values = (payload: unknown) =>
+  Object.fromEntries(
+    Object.entries(payload as Record<string, string>)
+      .filter(([, v]) => v !== "")
+      .map(([k, v]) => [k, k === "amount" ? Number(v) : v]),
+  );
+
+const signals = async (leadId: string) =>
+  (
+    await t.db
+      .selectFrom("partner_signals")
+      .select(["signal", "signal_time", "payload", "status"])
+      .where("lead_id", "=", leadId)
+      .orderBy("signal_time")
+      .orderBy("created_at")
+      .execute()
+  ).map((s) => ({ ...s, payload: values(s.payload) }));
 
 beforeAll(async () => {
   t = await createTestDatabase();

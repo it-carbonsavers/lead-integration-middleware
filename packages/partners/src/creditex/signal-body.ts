@@ -33,33 +33,58 @@ export interface PartnerSignalInput {
   remarks?: string | null;
 }
 
+/**
+ * The body Creditex asked for: always all eight keys, every value text. A field that does not
+ * apply is "", and the amount has two decimals ("12500.00").
+ */
 export interface PartnerSignalBody {
   crediteX_ref_id: string;
   signal: PartnerSignalCode;
   signal_time: string;
+  amount: string;
+  event_date: string;
+  reason: string;
   partner_status: string;
-  amount?: number;
-  event_date?: string;
-  reason?: string;
-  remarks?: string;
+  remarks: string;
 }
 
 /** The JSON body for one signal, with times in the given (Australian) time zone. */
 export function creditexSignalBody(input: PartnerSignalInput, timeZone: string): PartnerSignalBody {
-  const body: PartnerSignalBody = {
+  const amount =
+    input.amount != null && Number.isFinite(input.amount) && input.amount > 0
+      ? (Math.round(input.amount * 100) / 100).toFixed(2)
+      : "";
+  return {
     crediteX_ref_id: input.refId,
     signal: input.signal,
     signal_time: zonedIsoTime(input.at, timeZone),
+    amount,
+    event_date: input.eventDate ? zonedIsoTime(input.eventDate, timeZone).slice(0, 10) : "",
+    reason: input.reason?.trim() ?? "",
     partner_status: input.partnerStatus,
+    remarks: input.remarks?.trim().slice(0, SIGNAL_REMARKS_MAX) ?? "",
   };
-  if (input.amount != null && Number.isFinite(input.amount) && input.amount > 0)
-    body.amount = Math.round(input.amount * 100) / 100;
-  if (input.eventDate) body.event_date = zonedIsoTime(input.eventDate, timeZone).slice(0, 10);
-  const reason = input.reason?.trim();
-  if (reason) body.reason = reason;
-  const remarks = input.remarks?.trim();
-  if (remarks) body.remarks = remarks.slice(0, SIGNAL_REMARKS_MAX);
-  return body;
+}
+
+/**
+ * The amount, date and reason of a stored body. Reads both the current form (text, "" when none)
+ * and the earlier one (amount as a number, fields left out).
+ */
+export function readSignalBody(payload: unknown): {
+  amount: number | null;
+  eventDate: string | null;
+  reason: string | null;
+} {
+  const p = (payload ?? {}) as Record<string, unknown>;
+  const raw = p["amount"];
+  const amount =
+    typeof raw === "number" ? raw : typeof raw === "string" && raw.trim() ? Number(raw) : null;
+  const text = (v: unknown) => (typeof v === "string" && v.trim() ? v : null);
+  return {
+    amount: amount != null && Number.isFinite(amount) ? amount : null,
+    eventDate: text(p["event_date"]),
+    reason: text(p["reason"]),
+  };
 }
 
 /** ISO 8601 with seconds and the zone's offset at that moment, e.g. 2026-12-01T10:15:00+11:00. */
