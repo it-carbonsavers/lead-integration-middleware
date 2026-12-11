@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { creditexSignalBody, SIGNAL_REMARKS_MAX, zonedIsoTime } from "../../src/index.js";
+import {
+  creditexSignalBody,
+  readSignalBody,
+  SIGNAL_REMARKS_MAX,
+  zonedIsoTime,
+} from "../../src/index.js";
 
 const TZ = "Australia/Sydney";
 
@@ -24,7 +29,7 @@ describe("zonedIsoTime", () => {
 describe("creditexSignalBody", () => {
   const at = new Date("2026-12-07T13:30:00Z"); // 8 Dec, 00:30 in Sydney
 
-  it("builds a LEAD_ACCEPTED body with only the required fields", () => {
+  it("builds a LEAD_ACCEPTED body with every field, unused ones empty", () => {
     expect(
       creditexSignalBody(
         { refId: "CX-123456", signal: "LEAD_ACCEPTED", at, partnerStatus: "Lead created" },
@@ -34,7 +39,11 @@ describe("creditexSignalBody", () => {
       crediteX_ref_id: "CX-123456",
       signal: "LEAD_ACCEPTED",
       signal_time: "2026-12-08T00:30:00+11:00",
+      amount: "",
+      event_date: "",
+      reason: "",
       partner_status: "Lead created",
+      remarks: "",
     });
   });
 
@@ -50,11 +59,19 @@ describe("creditexSignalBody", () => {
       },
       TZ,
     );
-    expect(body.amount).toBe(9500.46);
+    expect(body.amount).toBe("9500.46");
     expect(body.event_date).toBe("2026-12-08");
   });
 
-  it("leaves out a zero or missing amount and blank text", () => {
+  it("sends a whole amount with two decimals", () => {
+    const body = creditexSignalBody(
+      { refId: "CX-1", signal: "PROPOSAL_SENT", at, partnerStatus: "Quote sent", amount: 12500 },
+      TZ,
+    );
+    expect(body.amount).toBe("12500.00");
+  });
+
+  it("sends a zero or missing amount and blank text as empty", () => {
     const body = creditexSignalBody(
       {
         refId: "CX-123457",
@@ -67,9 +84,9 @@ describe("creditexSignalBody", () => {
       },
       TZ,
     );
-    expect(body).not.toHaveProperty("amount");
-    expect(body).not.toHaveProperty("reason");
-    expect(body).not.toHaveProperty("remarks");
+    expect(body.amount).toBe("");
+    expect(body.reason).toBe("");
+    expect(body.remarks).toBe("");
   });
 
   it("cuts remarks to the length the partner keeps", () => {
@@ -84,5 +101,28 @@ describe("creditexSignalBody", () => {
       TZ,
     );
     expect(body.remarks).toHaveLength(SIGNAL_REMARKS_MAX);
+  });
+});
+
+describe("readSignalBody", () => {
+  it("reads the current body, with empty fields as none", () => {
+    expect(readSignalBody({ amount: "12500.00", event_date: "2026-12-08", reason: "" })).toEqual({
+      amount: 12500,
+      eventDate: "2026-12-08",
+      reason: null,
+    });
+    expect(readSignalBody({ amount: "", event_date: "", reason: "" })).toEqual({
+      amount: null,
+      eventDate: null,
+      reason: null,
+    });
+  });
+
+  it("reads a body stored in the earlier form", () => {
+    expect(readSignalBody({ amount: 4400, reason: "Too expensive" })).toEqual({
+      amount: 4400,
+      eventDate: null,
+      reason: "Too expensive",
+    });
   });
 });

@@ -78,7 +78,9 @@ A customer who picks several products arrives as several leads (one Ref ID each)
 
 Signals are POSTed as JSON to `CREDITEX_SIGNAL_URL`, one per Ref ID per stage. The body holds the
 Ref ID, the signal, its time (ISO 8601 with seconds and the Sydney offset), our stage name, and
-where it applies an amount, a date (`YYYY-MM-DD`), a reason and a remark. It holds no personal
+where it applies an amount, a date (`YYYY-MM-DD`), a reason and a remark. As Creditex asked, all
+eight keys are always sent and every value is text: a field that does not apply is `""`, and the
+amount has two decimals (`"12500.00"`). Only HTTP 200 counts as received. It holds no personal
 data.
 
 | Signal | Sent when | Time | Extra |
