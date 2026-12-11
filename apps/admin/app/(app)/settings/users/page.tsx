@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import { UserPlus } from "lucide-react";
+import { Trash2, UserPlus } from "lucide-react";
 import { api } from "@/lib/api";
 import { ROLE_LABEL, useMe } from "@/lib/me";
 import {
@@ -183,6 +183,24 @@ export default function UsersPage() {
                         >
                           {u.status === "active" ? "Disable" : "Enable"}
                         </Button>
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          icon={Trash2}
+                          aria-label={`Delete ${u.email}`}
+                          title="Delete"
+                          onClick={() =>
+                            act(async () => {
+                              if (
+                                !confirm(
+                                  `Delete ${u.name ?? u.email} (${u.email})?\n\nThey can no longer sign in and are removed from this list. This can't be undone. Their past actions stay in the audit log.\n\nTo stop access for now, use Disable instead.`,
+                                )
+                              )
+                                return;
+                              await api.del(`/users/${u.id}`);
+                            })
+                          }
+                        />
                       </div>
                     )}
                   </Td>

@@ -102,6 +102,7 @@ export type AuditAction =
   | "user.created"
   | "user.updated"
   | "user.password_reset"
+  | "user.deleted"
   | "user.password_reset_requested"
   | "user.password_reset_by_link"
   | "user.password_changed"
