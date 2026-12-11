@@ -69,6 +69,15 @@ export interface AdminSessionsTable {
   user_agent: string | null;
 }
 
+export interface PasswordResetTokensTable {
+  id_hash: Buffer;
+  user_id: string;
+  created_at: CreatedAt;
+  expires_at: Date;
+  used_at: Date | null;
+  ip: string | null;
+}
+
 export interface DestinationsTable {
   id: Generated<string>;
   type: string;
@@ -470,6 +479,7 @@ export interface Database {
   role_permissions: RolePermissionsTable;
   admin_user_roles: AdminUserRolesTable;
   admin_sessions: AdminSessionsTable;
+  password_reset_tokens: PasswordResetTokensTable;
   destinations: DestinationsTable;
   platforms: PlatformsTable;
   platform_api_credentials: PlatformApiCredentialsTable;

@@ -32,6 +32,7 @@ import * as m0023 from "./migrations/0023_outcome_signal_dates.js";
 import * as m0024 from "./migrations/0024_deal_products.js";
 import * as m0025 from "./migrations/0025_recreated_hubspot_leads.js";
 import * as m0026 from "./migrations/0026_lead_source_sub_method.js";
+import * as m0027 from "./migrations/0027_password_reset_tokens.js";
 
 export const MIGRATIONS: Record<string, Migration> = {
   "0001_foundation": m0001,
@@ -60,6 +61,7 @@ export const MIGRATIONS: Record<string, Migration> = {
   "0024_deal_products": m0024,
   "0025_recreated_hubspot_leads": m0025,
   "0026_lead_source_sub_method": m0026,
+  "0027_password_reset_tokens": m0027,
 };
 
 const TABLE = "schema_migrations";

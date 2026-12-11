@@ -24,6 +24,8 @@ import {
   CSRF_HEADER,
   login,
   logout,
+  requestPasswordReset,
+  resetPasswordWithToken,
   setSessionCookie,
   validatePassword,
 } from "../auth.js";
@@ -37,12 +39,15 @@ import { adminRecordingRoutes } from "./recordings.js";
 import { adminSystemRoutes } from "./system.js";
 import { adminOverviewRoutes } from "./overview.js";
 import { adminNotificationRoutes } from "./notifications.js";
+import { resendMailer, type Mailer } from "@lim/notify";
 
 export interface AdminRouteOptions {
   db: Kysely<Database>;
   config: Env;
   boss: PgBoss;
   sftp?: SftpRuntime;
+  /** Sends account emails such as password resets; default built from config (null = off). */
+  mailer?: Mailer | null;
 }
 
 declare module "fastify" {
@@ -116,6 +121,56 @@ export async function adminRoutes(app: FastifyInstance, opts: AdminRouteOptions)
       }
       setSessionCookie(reply, config, result.token, result.expiresAt);
       return { ok: true };
+    },
+  );
+
+  const mailer = opts.mailer !== undefined ? opts.mailer : resendMailer(config);
+
+  // "Forgot password": always the same answer, so it cannot be used to find out who has an account.
+  r.post(
+    "/auth/forgot-password",
+    {
+      config: { publicAdminRoute: true },
+      schema: { body: z.strictObject({ email: z.string().max(254) }) },
+    },
+    async (req) => {
+      const limit = await loginLimit(req);
+      if (!limit.isAllowed && limit.isExceeded) throw problems.rateLimited(limit.ttlInSeconds);
+      await requestPasswordReset(
+        db,
+        config,
+        mailer,
+        { email: req.body.email, ip: req.ip, requestId: req.id },
+        req.log,
+      );
+      return { ok: true };
+    },
+  );
+
+  r.post(
+    "/auth/reset-password",
+    {
+      config: { publicAdminRoute: true },
+      schema: {
+        body: z.strictObject({
+          token: z.string().min(1).max(100),
+          new_password: z.string().max(256),
+        }),
+      },
+    },
+    async (req, reply) => {
+      const limit = await loginLimit(req);
+      if (!limit.isAllowed && limit.isExceeded) throw problems.rateLimited(limit.ttlInSeconds);
+      if (validatePassword(req.body.new_password))
+        throw problems.validation([{ path: "new_password", code: "too_weak" }]);
+      const ok = await resetPasswordWithToken(db, {
+        token: req.body.token,
+        newPassword: req.body.new_password,
+        ip: req.ip,
+        requestId: req.id,
+      });
+      if (!ok) throw problems.validation([{ path: "token", code: "invalid_or_expired" }]);
+      return reply.send({ ok: true });
     },
   );
 
