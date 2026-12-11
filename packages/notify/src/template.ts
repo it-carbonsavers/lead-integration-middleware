@@ -15,6 +15,13 @@ export interface EmailContent {
   body: string;
   /** Full address of the related admin page. */
   url?: string | null;
+  /** Button text; default "Open in Lead Integration". */
+  buttonLabel?: string;
+  /**
+   * An email about the reader's own account (such as a password reset): no severity label, and
+   * the footer explains why it was sent instead of offering to turn emails off.
+   */
+  account?: boolean;
 }
 
 const C = {
@@ -72,13 +79,15 @@ export function renderEmail(
     n.title,
     "",
     n.body,
-    n.url ? `\nOpen in Lead Integration: ${n.url}` : "",
+    n.url ? `\n${n.buttonLabel ?? "Open in Lead Integration"}: ${n.url}` : "",
     "",
     "—",
     "Carbon Savers · Lead Integration",
-    admin
-      ? `Turn emails off in My account: ${admin}/account`
-      : "You can turn emails off in My account.",
+    n.account
+      ? "You are receiving this because of a request for your Lead Integration account."
+      : admin
+        ? `Turn emails off in My account: ${admin}/account`
+        : "You can turn emails off in My account.",
   ].join("\n");
 
   const logo = admin
@@ -88,14 +97,16 @@ export function renderEmail(
   const button = n.url
     ? `<table role="presentation" cellpadding="0" cellspacing="0" style="margin-top:28px;">
 <tr><td style="border-radius:999px;background:${C.slate};">
-<a href="${esc(n.url)}" style="display:inline-block;padding:12px 24px;font-family:${FONT};font-size:14px;font-weight:600;color:#FFFFFF;text-decoration:none;border-radius:999px;">Open in Lead Integration &rarr;</a>
+<a href="${esc(n.url)}" style="display:inline-block;padding:12px 24px;font-family:${FONT};font-size:14px;font-weight:600;color:#FFFFFF;text-decoration:none;border-radius:999px;">${esc(n.buttonLabel ?? "Open in Lead Integration")} &rarr;</a>
 </td></tr></table>`
     : "";
 
-  const footerLinks = admin
-    ? `<a href="${esc(admin)}/account" style="color:${C.mantisDark};text-decoration:underline;">Turn off emails</a>
+  const footerLinks = n.account
+    ? ""
+    : admin
+      ? `<a href="${esc(admin)}/account" style="color:${C.mantisDark};text-decoration:underline;">Turn off emails</a>
 &nbsp;&middot;&nbsp;<a href="${esc(admin)}/notifications" style="color:${C.mantisDark};text-decoration:underline;">All notifications</a>`
-    : "You can turn emails off in My account.";
+      : "You can turn emails off in My account.";
 
   const html = `<!doctype html>
 <html lang="en">
@@ -126,18 +137,26 @@ ${
 </tr></table>
 </td></tr>
 <tr><td style="padding:28px 32px 32px;">
-<table role="presentation" cellpadding="0" cellspacing="0"><tr>
+${
+  n.account
+    ? ""
+    : `<table role="presentation" cellpadding="0" cellspacing="0"><tr>
 <td style="background:${label.bg};border-left:3px solid ${label.bar};border-radius:4px;padding:4px 10px;font-size:12px;font-weight:600;color:${label.fg};">${label.text}</td>
-</tr></table>
-<h1 style="margin:16px 0 12px;font-size:22px;line-height:30px;font-weight:700;color:${C.slate};">${esc(n.title)}</h1>
+</tr></table>`
+}
+<h1 style="margin:${n.account ? "0" : "16px"} 0 12px;font-size:22px;line-height:30px;font-weight:700;color:${C.slate};">${esc(n.title)}</h1>
 ${bodyHtml(n.body)}
 ${button}
 </td></tr>
 </table>
 </td></tr>
 <tr><td style="padding:20px 24px 0;text-align:center;font-size:12px;line-height:20px;color:${C.muted};">
-You are receiving this because of your role in Carbon Savers Lead Integration.<br>
-${footerLinks}
+${
+  n.account
+    ? "You are receiving this because of a request for your Carbon Savers Lead Integration account."
+    : `You are receiving this because of your role in Carbon Savers Lead Integration.<br>
+${footerLinks}`
+}
 </td></tr>
 <tr><td style="padding:16px 0 0;text-align:center;">
 <span style="display:inline-block;width:24px;height:2px;background:${C.mantis};border-radius:2px;"></span>

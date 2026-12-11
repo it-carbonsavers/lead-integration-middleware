@@ -12,7 +12,7 @@ import type { FastifyReply, FastifyRequest } from "fastify";
 import { sql, type Kysely } from "kysely";
 import type { Env } from "@lim/config";
 import { problems, type Permission } from "@lim/core";
-import { notifyInBackground } from "@lim/notify";
+import { notifyInBackground, renderEmail, type Mailer } from "@lim/notify";
 import { writeAudit, type Database } from "@lim/db";
 
 export const SESSION_COOKIE = "lim_admin_session";
@@ -242,6 +242,142 @@ export async function changePassword(
     });
   });
   return true;
+}
+
+/** How long a "Forgot password" link works. */
+export const RESET_LINK_MINUTES = 60;
+
+/**
+ * "Forgot password": emails a one-time link to an active local account. Gives no sign of whether
+ * the account exists; the email is sent in the background so timing does not tell either.
+ */
+export async function requestPasswordReset(
+  db: Kysely<Database>,
+  config: Env,
+  mailer: Mailer | null,
+  input: { email: string; ip: string; requestId: string },
+  log: { error: (obj: object, msg: string) => void },
+): Promise<void> {
+  const email = input.email.trim().toLowerCase();
+  const user = await db
+    .selectFrom("admin_users")
+    .select(["id", "email", "name", "organisation_id", "status", "auth_provider", "password_hash"])
+    .where(sql`lower(email)`, "=", email)
+    .executeTakeFirst();
+  if (!user || user.status !== "active" || user.auth_provider !== "local" || !user.password_hash)
+    return;
+  if (!mailer || !config.ADMIN_PUBLIC_URL) {
+    log.error(
+      { missing: !mailer ? "email" : "ADMIN_PUBLIC_URL" },
+      "Password reset requested but email or ADMIN_PUBLIC_URL is not set up",
+    );
+    return;
+  }
+
+  const token = randomBytes(32).toString("base64url");
+  await db.transaction().execute(async (trx) => {
+    // Only the newest link works.
+    await trx.deleteFrom("password_reset_tokens").where("user_id", "=", user.id).execute();
+    await trx
+      .insertInto("password_reset_tokens")
+      .values({
+        id_hash: sessionHash(token),
+        user_id: user.id,
+        expires_at: new Date(Date.now() + RESET_LINK_MINUTES * 60_000),
+        ip: input.ip,
+      })
+      .execute();
+    await writeAudit(trx, {
+      actorType: "admin",
+      actorId: user.id,
+      actorLabel: user.email,
+      organisationId: user.organisation_id,
+      action: "user.password_reset_requested",
+      targetType: "admin_user",
+      targetId: user.id,
+      requestId: input.requestId,
+      ip: input.ip,
+    });
+  });
+
+  const message = renderEmail(
+    {
+      title: "Reset your password",
+      body: `${user.name ? `Hi ${user.name},\n\n` : ""}We received a request to reset the password for your Lead Integration account (${user.email}). Use the button below to choose a new password. The link works once and expires in ${RESET_LINK_MINUTES} minutes.\n\nIf you didn't ask for this, you can ignore this email. Your password stays the same.`,
+      url: `${config.ADMIN_PUBLIC_URL}/reset-password?token=${token}`,
+      buttonLabel: "Choose a new password",
+      account: true,
+    },
+    config,
+  );
+  void mailer
+    .send({ to: user.email, ...message })
+    .catch((err: unknown) =>
+      log.error(
+        { err: err instanceof Error ? err.message : String(err) },
+        "Password reset email failed",
+      ),
+    );
+}
+
+/**
+ * Sets a new password from a "Forgot password" link. Unlocks the account, ends every session and
+ * uses up the link. Returns false when the link is unknown, used or expired.
+ */
+export async function resetPasswordWithToken(
+  db: Kysely<Database>,
+  input: { token: string; newPassword: string; ip: string; requestId: string },
+): Promise<boolean> {
+  const idHash = sessionHash(input.token);
+  const row = await db
+    .selectFrom("password_reset_tokens as t")
+    .innerJoin("admin_users as u", "u.id", "t.user_id")
+    .select(["u.id", "u.email", "u.organisation_id", "u.status", "u.auth_provider"])
+    .where("t.id_hash", "=", idHash)
+    .where("t.used_at", "is", null)
+    .where("t.expires_at", ">", sql<Date>`now()`)
+    .executeTakeFirst();
+  if (!row || row.status !== "active" || row.auth_provider !== "local") return false;
+
+  const newHash = await hashPassword(input.newPassword);
+  return db.transaction().execute(async (trx) => {
+    // Mark used first, so two requests with the same link cannot both succeed.
+    const used = await trx
+      .updateTable("password_reset_tokens")
+      .set({ used_at: sql`now()` })
+      .where("id_hash", "=", idHash)
+      .where("used_at", "is", null)
+      .executeTakeFirst();
+    if (Number(used.numUpdatedRows) !== 1) return false;
+    await trx
+      .updateTable("admin_users")
+      .set({
+        password_hash: newHash,
+        password_changed_at: sql`now()`,
+        locked_until: null,
+        failed_login_count: 0,
+      })
+      .where("id", "=", row.id)
+      .execute();
+    await trx.deleteFrom("admin_sessions").where("user_id", "=", row.id).execute();
+    await trx
+      .deleteFrom("password_reset_tokens")
+      .where("user_id", "=", row.id)
+      .where("id_hash", "!=", idHash)
+      .execute();
+    await writeAudit(trx, {
+      actorType: "admin",
+      actorId: row.id,
+      actorLabel: row.email,
+      organisationId: row.organisation_id,
+      action: "user.password_reset_by_link",
+      targetType: "admin_user",
+      targetId: row.id,
+      requestId: input.requestId,
+      ip: input.ip,
+    });
+    return true;
+  });
 }
 
 export function setSessionCookie(
