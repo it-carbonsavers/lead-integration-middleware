@@ -71,6 +71,8 @@ const ACTION_LABEL: Record<string, string> = {
   "user.created": "Added a user",
   "user.updated": "Changed a user",
   "user.password_reset": "Reset a password",
+  "user.password_reset_requested": "Asked for a password reset link",
+  "user.password_reset_by_link": "Reset own password by email link",
   "user.password_changed": "Changed own password",
   "provider_user.created": "Added a partner login",
   "provider_user.updated": "Changed a partner login",

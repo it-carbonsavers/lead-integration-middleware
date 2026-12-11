@@ -19,6 +19,7 @@ import { v1Routes } from "./routes/v1/index.js";
 import { recordRejection, storeLead } from "./services/submit-lead.js";
 import { buildOpenApiDocument } from "./openapi.js";
 import type { SftpRuntime } from "@lim/recordings";
+import type { Mailer } from "@lim/notify";
 import { adminRoutes } from "./admin/routes/index.js";
 
 export interface BuildAppOptions {
@@ -30,6 +31,8 @@ export interface BuildAppOptions {
   logger?: boolean;
   /** SFTP server components (tests inject fakes); default built from config. */
   sftp?: SftpRuntime;
+  /** Account email sender (tests inject a fake); default built from config. */
+  mailer?: Mailer | null;
 }
 
 export async function buildApp({
@@ -38,6 +41,7 @@ export async function buildApp({
   boss,
   logger,
   sftp,
+  mailer,
 }: BuildAppOptions): Promise<FastifyInstance> {
   const app = Fastify({
     logger: logger === false ? false : loggerOptions(config, "lim-api"),
@@ -85,6 +89,7 @@ export async function buildApp({
     config,
     boss,
     ...(sftp ? { sftp } : {}),
+    ...(mailer !== undefined ? { mailer } : {}),
   });
 
   return app;
