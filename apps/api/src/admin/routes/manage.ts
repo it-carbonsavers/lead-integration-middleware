@@ -946,6 +946,55 @@ export async function adminManageRoutes(app: FastifyInstance, opts: AdminRouteOp
     },
   );
 
+  // Removes a team member for good. Their audit entries stay (they keep the email as the label),
+  // leads they entered keep the lead, and API keys they created keep working.
+  r.delete("/users/:id", { preHandler: usersPerm, schema: { params: idParam } }, async (req) => {
+    if (req.params.id === req.admin!.id) throw problems.conflict("You cannot delete yourself");
+    const u = await db
+      .selectFrom("admin_users")
+      .select(["id", "email", "name", "platform_id", "status"])
+      .where("id", "=", req.params.id)
+      .executeTakeFirst();
+    // Partner logins are managed on their source's page.
+    if (!u || u.platform_id) throw problems.notFound();
+    await db.transaction().execute(async (trx) => {
+      const otherSuperAdmins = await trx
+        .selectFrom("admin_user_roles as r")
+        .innerJoin("admin_users as a", "a.id", "r.user_id")
+        .select((eb) => eb.fn.countAll<string>().as("n"))
+        .where("r.role_code", "=", "super_admin")
+        .where("a.status", "=", "active")
+        .where("a.id", "!=", u.id)
+        .executeTakeFirstOrThrow();
+      const isSuperAdmin = await trx
+        .selectFrom("admin_user_roles")
+        .select("user_id")
+        .where("user_id", "=", u.id)
+        .where("role_code", "=", "super_admin")
+        .executeTakeFirst();
+      if (isSuperAdmin && Number(otherSuperAdmins.n) === 0)
+        throw problems.conflict("You cannot delete the last active super admin");
+      await trx
+        .updateTable("platform_api_credentials")
+        .set({ created_by: null })
+        .where("created_by", "=", u.id)
+        .execute();
+      await trx.deleteFrom("admin_users").where("id", "=", u.id).execute();
+      await writeAudit(trx, {
+        actorType: "admin",
+        actorId: req.admin!.id,
+        actorLabel: req.admin!.email,
+        action: "user.deleted",
+        targetType: "admin_user",
+        targetId: u.id,
+        requestId: req.id,
+        ip: req.ip,
+        detail: { email: u.email, name: u.name },
+      });
+    });
+    return { ok: true };
+  });
+
   r.post(
     "/users/:id/reset-password",
     { preHandler: usersPerm, schema: { params: idParam } },
