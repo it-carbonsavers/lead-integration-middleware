@@ -90,7 +90,8 @@ interface PartnerSignal {
   signal_time: string;
   payload: {
     partner_status?: string;
-    amount?: number;
+    /** Text such as "12500.00" ("" when none); older signals hold a number. */
+    amount?: number | string;
     event_date?: string;
     reason?: string;
     remarks?: string;
@@ -622,7 +623,7 @@ function SignalsCard({
           const p = s.payload;
           const facts = [
             p.partner_status,
-            p.amount != null ? money.format(p.amount) : null,
+            p.amount != null && p.amount !== "" ? money.format(Number(p.amount)) : null,
             p.event_date ? `on ${p.event_date}` : null,
             p.reason ? `reason: ${p.reason}` : null,
           ].filter(Boolean);

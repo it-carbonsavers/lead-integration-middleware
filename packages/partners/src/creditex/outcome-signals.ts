@@ -12,7 +12,7 @@ import { sql, type Kysely } from "kysely";
 import type { Logger } from "pino";
 import type { Env } from "@lim/config";
 import { productsInPipeline } from "./lead-format.js";
-import { creditexSignalBody } from "./signal-body.js";
+import { creditexSignalBody, readSignalBody } from "./signal-body.js";
 import {
   creditexMilestones,
   dealForProduct,
@@ -125,16 +125,7 @@ export async function raiseCreditexSignals(
     );
     const queued: QueuedSignal[] = queuedRows
       .filter((q) => q.lead_id === lead.id)
-      .map((q) => {
-        const p = q.payload as Record<string, unknown>;
-        return {
-          signal: q.signal,
-          at: q.signal_time,
-          amount: typeof p["amount"] === "number" ? p["amount"] : null,
-          eventDate: typeof p["event_date"] === "string" ? p["event_date"] : null,
-          reason: typeof p["reason"] === "string" ? p["reason"] : null,
-        };
-      });
+      .map((q) => ({ signal: q.signal, at: q.signal_time, ...readSignalBody(q.payload) }));
     const due = dueSignals(milestones, queued, now, config.REPORT_TIMEZONE);
     if (!due.length) continue;
 
