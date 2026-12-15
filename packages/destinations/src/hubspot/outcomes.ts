@@ -727,9 +727,16 @@ export function toDealOutcome(
     createdAt: date(p["createdate"]),
     // The proposal sent date, else when the deal entered a "Proposal Sent" stage (in any pipeline:
     // a deal moved on to an installation pipeline keeps the date it entered the sales one).
+    // A deal created straight into a "Proposal Sent" stage (e.g. by a workflow) has no entry time
+    // for it: then when it reached its current stage, else when it was created.
     proposalSentAt:
       day("proposal_sent_date") ??
-      earliest(pipelines.flatMap(proposalStages).map((s) => date(p[`hs_v2_date_entered_${s.id}`]))),
+      earliest(
+        pipelines.flatMap(proposalStages).map((s) => date(p[`hs_v2_date_entered_${s.id}`])),
+      ) ??
+      (pipeline && proposalStages(pipeline).some((s) => s.id === stageId)
+        ? (date(p["hs_v2_date_entered_current_stage"]) ?? date(p["createdate"]))
+        : null),
     proposalStatus: text(p["opensolar_proposal_status"]),
     lost,
     // No closed-lost reason (common for cancelled deals): the stage says why, e.g. "Customer Cancelled".

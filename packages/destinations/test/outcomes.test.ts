@@ -535,6 +535,19 @@ describe("deal dates", () => {
     expect(moved.proposalSentAt?.toISOString()).toBe("2026-12-15T01:30:00.000Z");
     // Never at that stage: no proposal.
     expect(read({ pipeline: "p-sales", dealstage: "s-new" }).proposalSentAt).toBeNull();
+    // Created straight into the Proposal Sent stage, with no entry time: when it was created.
+    expect(
+      read({
+        pipeline: "p-sales",
+        dealstage: "s-prop",
+        createdate: "2026-12-14T22:41:00Z",
+      }).proposalSentAt?.toISOString(),
+    ).toBe("2026-12-14T22:41:00.000Z");
+    // Not at a proposal stage and never entered one: the created date does not count.
+    expect(
+      read({ pipeline: "p-sales", dealstage: "s-new", createdate: "2026-12-14T22:41:00Z" })
+        .proposalSentAt,
+    ).toBeNull();
   });
 });
 
