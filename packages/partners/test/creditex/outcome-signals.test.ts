@@ -158,17 +158,14 @@ describe("Creditex signals from the outcome sync", () => {
   it("queues the stages reached, oldest first, with HubSpot's times, and later changes", async () => {
     const fake = new FakeHubSpotCrm();
     const lead = await insertLead(creditexId, { leadId: "20", contactId: "c20" });
+    // Called (Connected/Voicemail), then spoken to: asked for a call back, then qualified.
     fake.leads.set("20", {
-      hs_pipeline_stage: "connected-stage-id",
+      hs_pipeline_stage: "qualified-stage-id",
       hs_calls_attempted_count: "3",
       hs_calls_connected_count: "2",
-    });
-    fake.leadHistory.set("20", {
-      hs_calls_connected_count: [
-        { value: "2", timestamp: "2026-12-02T01:00:00.000Z" },
-        { value: "1", timestamp: "2026-12-01T03:05:00.000Z" },
-        { value: "0", timestamp: "2026-12-01T00:00:00.000Z" },
-      ],
+      "hs_v2_date_entered_connected-stage-id": "2026-11-30T23:00:00.000Z",
+      "hs_v2_date_entered_callback-stage-id": "2026-12-01T03:05:00.000Z",
+      "hs_v2_date_entered_qualified-stage-id": "2026-12-02T01:00:00.000Z",
     });
     fake.deals.set("600", {
       pipeline: "p-sales",
@@ -187,7 +184,7 @@ describe("Creditex signals from the outcome sync", () => {
         crediteX_ref_id: lead.ref,
         signal: "CONTACTED",
         signal_time: "2026-12-01T14:05:00+11:00",
-        partner_status: "Connected/Voicemail",
+        partner_status: "Qualified [Create Deal]",
       },
       {
         crediteX_ref_id: lead.ref,
@@ -205,7 +202,7 @@ describe("Creditex signals from the outcome sync", () => {
       .executeTakeFirstOrThrow();
     expect(o.contacted_at?.toISOString()).toBe("2026-12-01T03:05:00.000Z");
 
-    // Nothing changed: nothing new, and the call history is not read again.
+    // Nothing changed: nothing new, and the lead is read once.
     fake.calls = [];
     await sync(fake);
     expect(await signals(lead.id)).toHaveLength(2);
@@ -256,6 +253,13 @@ describe("Creditex signals from the outcome sync", () => {
     await sync(fake);
 
     expect((await signals(heat.id)).map((s) => s.payload)).toEqual([
+      // No time for the Lead's stage: the sale shows the customer was spoken to.
+      {
+        crediteX_ref_id: heat.ref,
+        signal: "CONTACTED",
+        signal_time: "2026-12-08T00:00:00+11:00",
+        partner_status: "Qualified [Create Deal]",
+      },
       {
         crediteX_ref_id: heat.ref,
         signal: "CLOSED_WON",
@@ -301,8 +305,10 @@ describe("Creditex signals from the outcome sync", () => {
 
     await sync(fake);
 
-    const [s] = await signals(solar.id);
-    const [b] = await signals(battery.id);
+    const proposalOf = async (id: string) =>
+      (await signals(id)).find((x) => x.payload.signal === "PROPOSAL_SENT");
+    const s = await proposalOf(solar.id);
+    const b = await proposalOf(battery.id);
     expect(s!.payload).toMatchObject({
       signal: "PROPOSAL_SENT",
       amount: 21000,
@@ -350,6 +356,12 @@ describe("Creditex signals from the outcome sync", () => {
     expect((await signals(heat.id)).map((s) => s.payload)).toEqual([
       {
         crediteX_ref_id: heat.ref,
+        signal: "CONTACTED",
+        signal_time: "2026-12-04T00:00:00+11:00",
+        partner_status: "Disqualified",
+      },
+      {
+        crediteX_ref_id: heat.ref,
         signal: "PROPOSAL_SENT",
         signal_time: "2026-12-04T00:00:00+11:00",
         partner_status: "Proposal Sent",
@@ -357,6 +369,13 @@ describe("Creditex signals from the outcome sync", () => {
       },
     ]);
     expect((await signals(ac.id)).map((s) => s.payload)).toEqual([
+      // Disqualified for a reason given by the customer: spoken to.
+      {
+        crediteX_ref_id: ac.ref,
+        signal: "CONTACTED",
+        signal_time: "2026-12-10T11:00:00+11:00",
+        partner_status: "Disqualified",
+      },
       {
         crediteX_ref_id: ac.ref,
         signal: "CLOSED_LOST",
@@ -387,12 +406,14 @@ describe("Creditex signals from the outcome sync", () => {
 
     await sync(fake);
 
-    expect((await signals(heat.id))[0]!.payload).toMatchObject({
+    const proposalOf = async (id: string) =>
+      (await signals(id)).find((x) => x.payload.signal === "PROPOSAL_SENT")!;
+    expect((await proposalOf(heat.id)).payload).toMatchObject({
       signal: "PROPOSAL_SENT",
       amount: 5000,
       remarks: `Amount also tracked in ${ac.ref}.`,
     });
-    expect((await signals(ac.id))[0]!.payload).toMatchObject({
+    expect((await proposalOf(ac.id)).payload).toMatchObject({
       signal: "PROPOSAL_SENT",
       amount: 5000,
       remarks: `Amount also tracked in ${heat.ref}.`,

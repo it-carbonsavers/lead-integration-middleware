@@ -198,7 +198,6 @@ export async function runOutcomeSync(deps: OutcomeSyncDeps): Promise<OutcomeSync
           "l.id as leadId",
           "l.received_at as receivedAt",
           "l.platform_id as platformId",
-          "o.contacted_at as contactedAt",
           sql<string>`l.destination_ids->>'leadId'`.as("hubspotLeadId"),
           sql<string | null>`l.destination_ids->>'contactId'`.as("contactId"),
         ])
@@ -214,7 +213,6 @@ export async function runOutcomeSync(deps: OutcomeSyncDeps): Promise<OutcomeSync
           hubspotLeadId: l.hubspotLeadId,
           contactId: l.contactId,
           receivedAt: l.receivedAt,
-          wantContactedAt: l.platformId === creditexId && !l.contactedAt,
         }));
         const read = await reader.read(lookups);
         result.checked += leads.length;
@@ -325,8 +323,8 @@ async function saveOutcome(
           disqualification_reason: o.disqualificationReason,
           calls_attempted: o.callsAttempted,
           calls_connected: o.callsConnected,
-          // Read only when asked for; kept once known.
-          contacted_at: o.callsConnected > 0 ? (o.contactedAt ?? prev?.contacted_at ?? null) : null,
+          // When the team first spoke to the customer (a Lead stage past calling).
+          contacted_at: o.contactedAt,
         }),
   };
 
