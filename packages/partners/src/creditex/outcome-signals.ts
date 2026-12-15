@@ -117,7 +117,6 @@ export async function raiseCreditexSignals(
         leadStage: lead.lead_stage,
         leadStageChangedAt: lead.lead_stage_changed_at,
         disqualificationReason: lead.disqualification_reason,
-        callsConnected: lead.calls_connected,
         contactedAt: lead.contacted_at,
         deal,
       },

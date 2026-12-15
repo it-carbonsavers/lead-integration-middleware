@@ -5,7 +5,9 @@
  * Each Ref ID follows the deal for its own product (see dealForProduct).
  *
  * Milestones (each with the time the stage changed, never the time we noticed):
- *   CONTACTED               first connected call on the CRM lead
+ *   CONTACTED               the CRM lead first reached a stage where the team spoke to the
+ *                           customer (Requested Call Back, Qualified, Disqualified), else the
+ *                           Ref ID's deal reached a proposal or a sale
  *   PROPOSAL_SENT           the deal's proposal sent date, else when it entered a "Proposal Sent"
  *                           stage (amount: the quote)
  *   CLOSED_WON              the deal is sold (amount: the sale value; event date: the sale date)
@@ -52,7 +54,7 @@ export interface StageOutcome {
   leadStage: string | null;
   leadStageChangedAt: Date | null;
   disqualificationReason: string | null;
-  callsConnected: number;
+  /** When the team first spoke to the customer (null: not yet, only calling). */
   contactedAt: Date | null;
   /** The deal for the Ref ID's product (see dealForProduct), if there is one. */
   deal: StageDeal | null;
@@ -105,15 +107,17 @@ const RANK: Partial<Record<PartnerSignalCode, number>> = {
  */
 export function creditexMilestones(o: StageOutcome, now: Date): Milestone[] {
   const out: Milestone[] = [];
-  if (o.callsConnected > 0) {
+  const d = o.deal;
+  // Spoken to: the CRM lead reached a stage past calling, or the deal has a proposal or sale
+  // (whichever came first: a proposal cannot come before the customer was spoken to).
+  const reached = earliestOf([o.contactedAt, d?.proposalSentAt, d?.sold ? d.soldAt : null]);
+  if (reached) {
     out.push({
       signal: "CONTACTED",
-      at: o.contactedAt ?? now,
-      ...(o.contactedAt ? {} : { estimated: true }),
+      at: reached,
       partnerStatus: o.leadStage ?? "Contacted",
     });
   }
-  const d = o.deal;
   if (!d) {
     if (o.leadStage && LEAD_LOST.test(o.leadStage)) {
       out.push({
@@ -164,6 +168,9 @@ export function creditexMilestones(o: StageOutcome, now: Date): Milestone[] {
   }
   return sortMilestones(out);
 }
+
+const earliestOf = (dates: (Date | null | undefined)[]): Date | null =>
+  dates.reduce<Date | null>((a, d) => (d && (!a || d < a) ? d : a), null);
 
 const sortMilestones = (ms: Milestone[]) =>
   ms.sort((a, b) => a.at.getTime() - b.at.getTime() || order(a.signal) - order(b.signal));

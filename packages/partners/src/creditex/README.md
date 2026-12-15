@@ -86,7 +86,7 @@ data.
 | Signal | Sent when | Time | Extra |
 |---|---|---|---|
 | `LEAD_ACCEPTED` | The lead reaches HubSpot | Delivery | |
-| `CONTACTED` | The HubSpot Lead has a connected call | First connected call | |
+| `CONTACTED` | The HubSpot Lead reaches Requested Call Back, Qualified or Disqualified (not Attempt 1-12 or Connected/Voicemail; not when disqualified as never reached). Else the deal reaches a proposal or sale | When the Lead first entered that stage | |
 | `PROPOSAL_SENT` | The deal has a proposal sent date, or entered a "Proposal Sent" stage | That date (a date is the start of the day, Sydney) | Quote amount |
 | `CLOSED_WON` | The deal is sold | Sale date | Sale amount, date won |
 | `INSTALLATION_COMPLETED` | The deal reaches its pipeline's installation-completed stage, or a later one | Installation date (see below) | Sale amount, installation date |

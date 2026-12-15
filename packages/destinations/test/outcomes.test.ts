@@ -3,6 +3,8 @@ import {
   HubSpotOutcomeReader,
   pickCreditedDeal,
   saleValue,
+  spokenAt,
+  spokenStages,
   startOfDay,
   toDealOutcome,
   type DealOutcome,
@@ -533,5 +535,66 @@ describe("deal dates", () => {
     expect(moved.proposalSentAt?.toISOString()).toBe("2026-12-15T01:30:00.000Z");
     // Never at that stage: no proposal.
     expect(read({ pipeline: "p-sales", dealstage: "s-new" }).proposalSentAt).toBeNull();
+  });
+});
+
+describe("when the team first spoke to the customer", () => {
+  const pipeline = {
+    id: "lp",
+    label: "Lead pipeline",
+    stages: [
+      { id: "new", label: "New" },
+      { id: "a1", label: "Attempt 1" },
+      { id: "a12", label: "Attempt 12" },
+      { id: "cv", label: "Connected/Voicemail" },
+      { id: "cb", label: "Requested Call Back" },
+      { id: "q", label: "Qualified [Create Deal]" },
+      { id: "dq", label: "Disqualified" },
+    ],
+  };
+  const spoken = spokenStages(pipeline);
+  const entered = (id: string, iso: string) => ({ [`hs_v2_date_entered_${id}`]: iso });
+
+  it("counts Requested Call Back, Qualified and Disqualified, not calling stages", () => {
+    expect(spoken.map((s) => s.label)).toEqual([
+      "Requested Call Back",
+      "Qualified [Create Deal]",
+      "Disqualified",
+    ]);
+  });
+
+  it("is when the Lead first reached one of them", () => {
+    const p = {
+      ...entered("a1", "2026-12-01T00:00:00Z"),
+      ...entered("cv", "2026-12-01T01:00:00Z"),
+      ...entered("cb", "2026-12-02T00:00:00Z"),
+      ...entered("q", "2026-12-03T00:00:00Z"),
+    };
+    expect(spokenAt(p, "q", spoken)?.toISOString()).toBe("2026-12-02T00:00:00.000Z");
+    // Only called so far.
+    expect(spokenAt({ ...entered("cv", "2026-12-01T01:00:00Z") }, "cv", spoken)).toBeNull();
+    // At a spoken stage with no entry date: when it reached the current stage.
+    expect(
+      spokenAt({ hs_v2_date_entered_current_stage: "2026-12-04T00:00:00Z" }, "q", spoken),
+    ).toEqual(new Date("2026-12-04T00:00:00Z"));
+  });
+
+  it("does not count a Lead disqualified because the customer was never reached", () => {
+    const after12 = {
+      ...entered("a12", "2026-12-05T00:00:00Z"),
+      ...entered("dq", "2026-12-06T00:00:00Z"),
+      hs_lead_disqualification_reason: "Uncontactable - 12 attempts",
+    };
+    expect(spokenAt(after12, "dq", spoken)).toBeNull();
+    const notInterested = { ...after12, hs_lead_disqualification_reason: "Not interested" };
+    expect(spokenAt(notInterested, "dq", spoken)?.toISOString()).toBe("2026-12-06T00:00:00.000Z");
+    // Qualified earlier, later disqualified as unreachable: still spoken to back then.
+    expect(
+      spokenAt(
+        { ...after12, ...entered("q", "2026-12-02T00:00:00Z") },
+        "dq",
+        spoken,
+      )?.toISOString(),
+    ).toBe("2026-12-02T00:00:00.000Z");
   });
 });
