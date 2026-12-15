@@ -28,7 +28,9 @@ export class FakeHubSpotCrm {
       label: "Lead pipeline",
       stages: [
         { id: "new-stage-id", label: "New" },
+        { id: "attempt-1-stage-id", label: "Attempt 1" },
         { id: "connected-stage-id", label: "Connected/Voicemail" },
+        { id: "callback-stage-id", label: "Requested Call Back" },
         { id: "qualified-stage-id", label: "Qualified [Create Deal]" },
         { id: "unqualified-stage-id", label: "Disqualified" },
       ],

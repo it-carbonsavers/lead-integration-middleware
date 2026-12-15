@@ -21,8 +21,6 @@ export interface OutcomeLookup {
   hubspotLeadId: string;
   contactId: string | null;
   receivedAt: Date;
-  /** Also read when the first connected call happened (an extra read, only when needed). */
-  wantContactedAt?: boolean;
 }
 
 export interface DealOutcome {
@@ -67,7 +65,10 @@ export interface LeadOutcomeRead {
   disqualificationReason: string | null;
   callsAttempted: number;
   callsConnected: number;
-  /** When the connected-call count first went above 0; only read when asked for. */
+  /**
+   * When the sales team first spoke to the customer: the Lead first entered a stage past calling
+   * (see spokenStages). Null while it is only being called (New, Attempt 1-12, Connected/Voicemail).
+   */
   contactedAt: Date | null;
   dealCount: number;
   /** The deal that stands for the lead's outcome (see pickCreditedDeal). */
@@ -209,11 +210,12 @@ export class HubSpotOutcomeReader {
     const leadStageLabel = new Map(
       leadPipelines.flatMap((p) => p.stages.map((s) => [s.id, s.label])),
     );
+    const spoken = leadPipelines.flatMap(spokenStages);
 
     const leads = await this.batchRead(
       "leads",
       lookups.map((l) => l.hubspotLeadId),
-      LEAD_PROPERTIES,
+      [...LEAD_PROPERTIES, ...spoken.map((s) => `hs_v2_date_entered_${s.id}`)],
     );
 
     let dealsUnreadable: string | null = null;
@@ -228,16 +230,6 @@ export class HubSpotOutcomeReader {
         throw err;
       }
     }
-
-    // First connected call: the history of the count says when it first went above 0.
-    const historyIds = lookups
-      .filter(
-        (l) =>
-          l.wantContactedAt &&
-          int(leads.get(l.hubspotLeadId)?.properties["hs_calls_connected_count"]) > 0,
-      )
-      .map((l) => l.hubspotLeadId);
-    const contactedAt = await this.firstConnectedCalls(historyIds);
 
     const contactIds = lookups
       .filter((l) => leads.has(l.hubspotLeadId))
@@ -276,7 +268,7 @@ export class HubSpotOutcomeReader {
         disqualificationReason: text(p["hs_lead_disqualification_reason"]),
         callsAttempted: int(p["hs_calls_attempted_count"]),
         callsConnected: int(p["hs_calls_connected_count"]),
-        contactedAt: contactedAt.get(l.hubspotLeadId) ?? null,
+        contactedAt: spokenAt(p, stageId, spoken),
         dealCount: deals.length,
         deal: pickCreditedDeal(deals),
         deals,
@@ -556,32 +548,6 @@ export class HubSpotOutcomeReader {
     return out;
   }
 
-  /** When each lead's connected-call count first went above 0, from the property's history. */
-  private async firstConnectedCalls(ids: string[]): Promise<Map<string, Date>> {
-    const out = new Map<string, Date>();
-    for (let i = 0; i < ids.length; i += BATCH) {
-      const res = await this.client.request<{
-        results?: {
-          id: string;
-          propertiesWithHistory?: Record<string, { value: string; timestamp: string }[]>;
-        }[];
-      }>("POST", "/crm/v3/objects/leads/batch/read", {
-        properties: [],
-        propertiesWithHistory: ["hs_calls_connected_count"],
-        inputs: ids.slice(i, i + BATCH).map((id) => ({ id })),
-      });
-      for (const o of res.results ?? []) {
-        const first = (o.propertiesWithHistory?.["hs_calls_connected_count"] ?? [])
-          .filter((h) => int(h.value) > 0)
-          .map((h) => date(h.timestamp))
-          .filter((d): d is Date => !!d)
-          .sort((a, b) => a.getTime() - b.getTime())[0];
-        if (first) out.set(o.id, first);
-      }
-    }
-    return out;
-  }
-
   /** Deal ids associated with each lead or contact id. */
   private associations(from: "leads" | "contacts", ids: string[]): Promise<Map<string, string[]>> {
     return this.associationsTo(from, "deals", ids);
@@ -673,6 +639,41 @@ const INSTALLATION_DATES = ["installation_date", "hw_installation_date", "hvac_i
 const PROPOSAL_STAGE = /proposal\s+sent/i;
 function proposalStages(pipeline: Pipeline): Pipeline["stages"] {
   return pipeline.stages.filter((s) => PROPOSAL_STAGE.test(s.label) && !FELL_THROUGH.test(s.label));
+}
+
+/**
+ * Lead stages that mean the sales team has spoken to the customer: Requested Call Back, Qualified
+ * and Disqualified. Calling stages (New, Attempt 1-12) do not count, nor does Connected/Voicemail:
+ * the phone system sets it on any call, answered or not.
+ */
+const SPOKEN_STAGE = /call\s*-?\s*back|qualified/i;
+const CALLING_STAGE = /\battempt|voicemail|^\s*new\b/i;
+const DISQUALIFIED_STAGE = /disqualif|unqualif/i;
+/** A disqualification for never reaching the customer (e.g. after 12 attempts). */
+const UNREACHED =
+  /uncontact|unreach|not\s+contactable|no\s+answer|no\s+response|unable\s+to\s+(contact|reach)|could\s*n[o']?t\s+(contact|reach)|never\s+(answered|reached|contacted)|wrong\s+number|invalid\s+(phone|number)/i;
+
+export function spokenStages(pipeline: Pipeline): Pipeline["stages"] {
+  return pipeline.stages.filter((s) => SPOKEN_STAGE.test(s.label) && !CALLING_STAGE.test(s.label));
+}
+
+/**
+ * When the Lead first reached a spoken stage (HubSpot keeps the last time each stage was entered).
+ * A Lead disqualified because the customer was never reached has not been spoken to.
+ */
+export function spokenAt(
+  p: Record<string, string | null | undefined>,
+  stageId: string | null,
+  spoken: Pipeline["stages"],
+): Date | null {
+  const unreached = UNREACHED.test(text(p["hs_lead_disqualification_reason"]) ?? "");
+  const counts = spoken.filter((s) => !(unreached && DISQUALIFIED_STAGE.test(s.label)));
+  const first = earliest(counts.map((s) => date(p[`hs_v2_date_entered_${s.id}`])));
+  if (first) return first;
+  // At a spoken stage without its entry date: when it reached the current stage.
+  return stageId && counts.some((s) => s.id === stageId)
+    ? date(p["hs_v2_date_entered_current_stage"])
+    : null;
 }
 
 /** The pipeline's installation-completed stage and every stage after it, cancelled ones aside. */

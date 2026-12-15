@@ -35,7 +35,6 @@ const outcome = (over: Partial<StageOutcome> = {}): StageOutcome => ({
   leadStage: "New",
   leadStageChangedAt: null,
   disqualificationReason: null,
-  callsConnected: 0,
   contactedAt: null,
   deal: null,
   ...over,
@@ -111,31 +110,39 @@ describe("creditexMilestones", () => {
     expect(creditexMilestones(outcome(), NOW)).toEqual([]);
   });
 
-  it("is contacted at the first connected call", () => {
+  it("is contacted when the CRM lead first reached a stage past calling", () => {
     const [m] = creditexMilestones(
       outcome({
-        callsConnected: 2,
         contactedAt: at("2026-12-01T03:05:00Z"),
-        leadStage: "Connected",
+        leadStage: "Qualified [Create Deal]",
       }),
       NOW,
     );
     expect(m).toEqual({
       signal: "CONTACTED",
       at: at("2026-12-01T03:05:00Z"),
-      partnerStatus: "Connected",
+      partnerStatus: "Qualified [Create Deal]",
     });
   });
 
-  it("uses the time it was noticed when the CRM has no call time, and says so", () => {
-    const [m] = creditexMilestones(outcome({ callsConnected: 1 }), NOW);
-    expect(m).toMatchObject({ at: NOW, estimated: true });
+  it("without a contacted stage, is contacted by its deal's proposal or sale", () => {
+    const ms = creditexMilestones(
+      outcome({
+        deal: deal({ proposalSentAt: at("2026-12-04T00:00:00Z"), quoteValue: 9800 }),
+      }),
+      NOW,
+    );
+    expect(ms.map((m) => [m.signal, m.at])).toEqual([
+      ["CONTACTED", at("2026-12-04T00:00:00Z")],
+      ["PROPOSAL_SENT", at("2026-12-04T00:00:00Z")],
+    ]);
+    // An open deal alone (no proposal, no sale) is not contact.
+    expect(creditexMilestones(outcome({ deal: deal() }), NOW)).toEqual([]);
   });
 
   it("sends its deal's quote, sale value and dates", () => {
     const ms = creditexMilestones(
       outcome({
-        callsConnected: 1,
         contactedAt: at("2026-12-01T03:00:00Z"),
         deal: deal({
           stage: "Installed",
@@ -215,7 +222,7 @@ describe("creditexMilestones", () => {
       }),
       NOW,
     );
-    expect(codes(open)).toEqual(["PROPOSAL_SENT"]);
+    expect(codes(open)).toEqual(["CONTACTED", "PROPOSAL_SENT"]);
   });
 });
 
@@ -400,6 +407,7 @@ describe("dueSignals", () => {
 describe("a proposal and a sale on the same day", () => {
   // Proposal sent date 15 Dec (the start of the day in Sydney); sold at 9:14 am that day.
   const sameDay = outcome({
+    contactedAt: at("2026-12-13T23:00:00Z"),
     deal: deal({
       proposalSentAt: at("2026-12-14T13:00:00Z"),
       quoteValue: 4879,
@@ -411,6 +419,7 @@ describe("a proposal and a sale on the same day", () => {
 
   it("sends the proposal, then the sale", () => {
     expect(codes(dueSignals(creditexMilestones(sameDay, NOW), [], NOW, TZ))).toEqual([
+      "CONTACTED",
       "PROPOSAL_SENT",
       "CLOSED_WON",
     ]);
@@ -419,7 +428,10 @@ describe("a proposal and a sale on the same day", () => {
   it("sends a proposal missed before the sale went out, marked older", () => {
     const due = dueSignals(
       creditexMilestones(sameDay, NOW),
-      [queued("CLOSED_WON", "2026-12-14T22:14:55Z", { amount: 4879, eventDate: "2026-12-15" })],
+      [
+        queued("CONTACTED", "2026-12-13T23:00:00Z"),
+        queued("CLOSED_WON", "2026-12-14T22:14:55Z", { amount: 4879, eventDate: "2026-12-15" }),
+      ],
       NOW,
       TZ,
     );
