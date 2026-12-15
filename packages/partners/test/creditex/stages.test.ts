@@ -98,6 +98,12 @@ describe("dealForProduct", () => {
     const newer = deal({ dealId: "newer", createdAt: at("2026-12-15T00:00:00Z") });
     expect(dealForProduct("Heatpump", [open, newer])?.dealId).toBe("newer");
   });
+
+  it("prefers a deal with a value over a newer duplicate without one", () => {
+    const valued = deal({ dealId: "valued", sold: true, saleValue: 10999, quoteValue: 10999 });
+    const empty = deal({ dealId: "empty", sold: true, createdAt: at("2026-12-15T00:00:00Z") });
+    expect(dealForProduct("Heatpump", [empty, valued])?.dealId).toBe("valued");
+  });
 });
 
 describe("creditexMilestones", () => {
@@ -388,5 +394,35 @@ describe("dueSignals", () => {
       { signal: "CLOSED_LOST", kind: "reentered" },
     ]);
     expect(dueSignals([{ ...lostAgain, estimated: true }], sent, NOW, TZ)).toEqual([]);
+  });
+});
+
+describe("a proposal and a sale on the same day", () => {
+  // Proposal sent date 15 Dec (the start of the day in Sydney); sold at 9:14 am that day.
+  const sameDay = outcome({
+    deal: deal({
+      proposalSentAt: at("2026-12-14T13:00:00Z"),
+      quoteValue: 4879,
+      sold: true,
+      soldAt: at("2026-12-14T22:14:55Z"),
+      saleValue: 4879,
+    }),
+  });
+
+  it("sends the proposal, then the sale", () => {
+    expect(codes(dueSignals(creditexMilestones(sameDay, NOW), [], NOW, TZ))).toEqual([
+      "PROPOSAL_SENT",
+      "CLOSED_WON",
+    ]);
+  });
+
+  it("sends a proposal missed before the sale went out, marked older", () => {
+    const due = dueSignals(
+      creditexMilestones(sameDay, NOW),
+      [queued("CLOSED_WON", "2026-12-14T22:14:55Z", { amount: 4879, eventDate: "2026-12-15" })],
+      NOW,
+      TZ,
+    );
+    expect(due).toEqual([expect.objectContaining({ signal: "PROPOSAL_SENT", older: true })]);
   });
 });

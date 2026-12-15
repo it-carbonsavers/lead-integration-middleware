@@ -6,7 +6,8 @@
  *
  * Milestones (each with the time the stage changed, never the time we noticed):
  *   CONTACTED               first connected call on the CRM lead
- *   PROPOSAL_SENT           the deal's proposal sent date (amount: the quote)
+ *   PROPOSAL_SENT           the deal's proposal sent date, else when it entered a "Proposal Sent"
+ *                           stage (amount: the quote)
  *   CLOSED_WON              the deal is sold (amount: the sale value; event date: the sale date)
  *   INSTALLATION_COMPLETED  the deal's installation date (amount: the sale value)
  *   CLOSED_LOST             the deal fell through, or (no deal) the CRM lead was disqualified
@@ -169,10 +170,14 @@ const sortMilestones = (ms: Milestone[]) =>
 
 /** How far a deal has gone, for picking between deals of one product: sold first, lost last. */
 const dealRank = (d: StageDeal) => (d.sold ? 0 : d.lost ? 3 : d.proposalSentAt ? 1 : 2);
+/** Whether the deal has a value: a copy or duplicate without one is the weaker choice. */
+const hasValue = (d: StageDeal) => ((d.saleValue ?? d.quoteValue ?? 0) > 0 ? 0 : 1);
 const bestDeal = (deals: StageDeal[]): StageDeal | null =>
   [...deals].sort(
     (a, b) =>
-      dealRank(a) - dealRank(b) || (b.createdAt?.getTime() ?? 0) - (a.createdAt?.getTime() ?? 0),
+      dealRank(a) - dealRank(b) ||
+      hasValue(a) - hasValue(b) ||
+      (b.createdAt?.getTime() ?? 0) - (a.createdAt?.getTime() ?? 0),
   )[0] ?? null;
 
 /**

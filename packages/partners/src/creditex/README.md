@@ -87,7 +87,7 @@ data.
 |---|---|---|---|
 | `LEAD_ACCEPTED` | The lead reaches HubSpot | Delivery | |
 | `CONTACTED` | The HubSpot Lead has a connected call | First connected call | |
-| `PROPOSAL_SENT` | The deal has a proposal sent date | Proposal sent date | Quote amount |
+| `PROPOSAL_SENT` | The deal has a proposal sent date, or entered a "Proposal Sent" stage | That date (a date is the start of the day, Sydney) | Quote amount |
 | `CLOSED_WON` | The deal is sold | Sale date | Sale amount, date won |
 | `INSTALLATION_COMPLETED` | The deal reaches its pipeline's installation-completed stage, or a later one | Installation date (see below) | Sale amount, installation date |
 | `CLOSED_LOST` | The deal is lost, or the HubSpot Lead is disqualified with no deal for this product | When it was lost | Reason |

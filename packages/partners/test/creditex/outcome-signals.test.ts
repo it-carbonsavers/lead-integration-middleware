@@ -192,7 +192,7 @@ describe("Creditex signals from the outcome sync", () => {
       {
         crediteX_ref_id: lead.ref,
         signal: "PROPOSAL_SENT",
-        signal_time: "2026-12-04T11:00:00+11:00",
+        signal_time: "2026-12-04T00:00:00+11:00",
         partner_status: "Proposal Sent",
         amount: 9800,
       },
@@ -259,7 +259,7 @@ describe("Creditex signals from the outcome sync", () => {
       {
         crediteX_ref_id: heat.ref,
         signal: "CLOSED_WON",
-        signal_time: "2026-12-08T11:00:00+11:00",
+        signal_time: "2026-12-08T00:00:00+11:00",
         partner_status: "To Be Assessed",
         amount: 15000,
         event_date: "2026-12-08",
@@ -351,7 +351,7 @@ describe("Creditex signals from the outcome sync", () => {
       {
         crediteX_ref_id: heat.ref,
         signal: "PROPOSAL_SENT",
-        signal_time: "2026-12-04T11:00:00+11:00",
+        signal_time: "2026-12-04T00:00:00+11:00",
         partner_status: "Proposal Sent",
         amount: 9800,
       },
@@ -487,7 +487,7 @@ describe("Creditex signals from the outcome sync", () => {
           .where("lead_id", "=", id)
           .executeTakeFirstOrThrow()
       ).installed_at;
-    expect((await installedAt(sold.id))?.toISOString()).toBe("2026-11-30T00:00:00.000Z");
+    expect((await installedAt(sold.id))?.toISOString()).toBe("2026-11-29T13:00:00.000Z");
     expect((await signals(sold.id)).map((s) => s.payload)).toContainEqual(
       expect.objectContaining({ signal: "INSTALLATION_COMPLETED", event_date: "2026-11-30" }),
     );
