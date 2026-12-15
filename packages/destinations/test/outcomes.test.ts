@@ -598,3 +598,25 @@ describe("when the team first spoke to the customer", () => {
     ).toBe("2026-12-02T00:00:00.000Z");
   });
 });
+
+describe("date won", () => {
+  const installs = {
+    id: "p-inst",
+    label: "NSW - Solar + Battery Installations",
+    stages: [{ id: "i-new", label: "New Deal Review" }],
+  };
+  const read = (properties: Record<string, string>) =>
+    toDealOutcome({ id: "d1", properties } as never, [installs], [installs], new Date(), "UTC");
+
+  it("is the sale date, else when it entered the sold pipeline, else when the deal was created", () => {
+    const base = { pipeline: "p-inst", dealstage: "i-new", createdate: "2026-12-14T22:31:00Z" };
+    expect(read({ ...base, sale_date: "2026-12-15" }).soldAt?.toISOString()).toBe(
+      "2026-12-15T00:00:00.000Z",
+    );
+    expect(
+      read({ ...base, "hs_v2_date_entered_i-new": "2026-12-14T23:00:00Z" }).soldAt?.toISOString(),
+    ).toBe("2026-12-14T23:00:00.000Z");
+    // Created straight into the sold pipeline, with no entry time.
+    expect(read(base).soldAt?.toISOString()).toBe("2026-12-14T22:31:00.000Z");
+  });
+});

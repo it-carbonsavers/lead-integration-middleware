@@ -736,8 +736,12 @@ export function toDealOutcome(
     lostReason: lost ? (text(p["closed_lost_reason"]) ?? plainLabel(stageLabel)) : null,
     lostAt: lost ? (date(p["hs_v2_date_entered_current_stage"]) ?? date(p["closedate"])) : null,
     sold,
+    // Date won: the sale date, else when it entered the sold pipeline, else (a deal created straight
+    // into that pipeline, e.g. by a workflow, has no entry time) when the deal was created.
     soldAt:
-      saleDate ?? (entered.length ? new Date(Math.min(...entered.map((x) => x.getTime()))) : null),
+      saleDate ??
+      (entered.length ? new Date(Math.min(...entered.map((x) => x.getTime()))) : null) ??
+      (sold ? date(p["createdate"]) : null),
     approvedAt: day("approval_date"),
     installedAt: sold ? installedAt : null,
     saleValue: sold ? sale.value : null,
