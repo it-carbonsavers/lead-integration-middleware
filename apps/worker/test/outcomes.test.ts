@@ -208,16 +208,17 @@ describe("runOutcomeSync", () => {
     });
     await runOutcomeSync(deps(fake));
     const dated = await outcome(delivered);
-    expect(dated!.sold_at?.toISOString()).toBe("2026-11-08T00:00:00.000Z");
-    expect(dated!.approved_at?.toISOString()).toBe("2026-11-15T00:00:00.000Z");
-    expect(dated!.installed_at?.toISOString()).toBe("2026-11-30T00:00:00.000Z");
+    // Date properties are days in Sydney: the 8th starts at 13:00 UTC on the 7th.
+    expect(dated!.sold_at?.toISOString()).toBe("2026-11-07T13:00:00.000Z");
+    expect(dated!.approved_at?.toISOString()).toBe("2026-11-14T13:00:00.000Z");
+    expect(dated!.installed_at?.toISOString()).toBe("2026-11-29T13:00:00.000Z");
     const deal = await t.db
       .selectFrom("lead_deals")
       .select(["installed_at"])
       .where("lead_id", "=", delivered)
       .where("deal_id", "=", "500")
       .executeTakeFirstOrThrow();
-    expect(deal.installed_at?.toISOString()).toBe("2026-11-30T00:00:00.000Z");
+    expect(deal.installed_at?.toISOString()).toBe("2026-11-29T13:00:00.000Z");
   });
 
   it("with no earlier check, re-reads every recent lead once, asking to run again until done", async () => {
