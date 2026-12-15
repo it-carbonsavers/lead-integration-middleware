@@ -187,6 +187,8 @@ const SEARCH_LIMIT = 10_000;
 export interface OutcomeReaderOptions extends HubSpotClientOptions {
   /** Deal pipelines whose label matches count as sold. */
   soldPipelinePattern: RegExp;
+  /** Time zone of the HubSpot account: date-only properties are days there. */
+  timeZone?: string;
   /** HubSpot search paging: results per page and per query (tests use small values). */
   searchPage?: number;
   searchLimit?: number;
@@ -493,6 +495,7 @@ export class HubSpotOutcomeReader {
     const enteredProps = [
       ...soldPipelines.flatMap((p) => p.stages),
       ...dealPipelines.flatMap(installedStages),
+      ...dealPipelines.flatMap(proposalStages),
     ].map((s) => `hs_v2_date_entered_${s.id}`);
     const deals = await this.batchRead(
       "deals",
@@ -501,7 +504,10 @@ export class HubSpotOutcomeReader {
     );
     const parsed = new Map<string, DealOutcome>();
     for (const d of deals.values())
-      parsed.set(d.id, toDealOutcome(d, dealPipelines, soldPipelines));
+      parsed.set(
+        d.id,
+        toDealOutcome(d, dealPipelines, soldPipelines, new Date(), this.opts.timeZone),
+      );
 
     const result = new Map<string, DealOutcome[]>();
     for (const l of live) {
@@ -663,6 +669,12 @@ const INSTALLED_STAGE = /install\w*\s+complete|job\s+complete/i;
  */
 const INSTALLATION_DATES = ["installation_date", "hw_installation_date", "hvac_installation_date"];
 
+/** Stages where the proposal has gone out ("Proposal Sent", "PRESENTED - PROPOSAL SENT"). */
+const PROPOSAL_STAGE = /proposal\s+sent/i;
+function proposalStages(pipeline: Pipeline): Pipeline["stages"] {
+  return pipeline.stages.filter((s) => PROPOSAL_STAGE.test(s.label) && !FELL_THROUGH.test(s.label));
+}
+
 /** The pipeline's installation-completed stage and every stage after it, cancelled ones aside. */
 function installedStages(pipeline: Pipeline): Pipeline["stages"] {
   const from = pipeline.stages.findIndex((s) => INSTALLED_STAGE.test(s.label));
@@ -674,14 +686,17 @@ export function toDealOutcome(
   pipelines: Pipeline[],
   soldPipelines: Pipeline[],
   now: Date = new Date(),
+  timeZone?: string,
 ): DealOutcome {
   const p = d.properties;
+  // Date properties ("2026-12-15") are days in the account's time zone.
+  const day = (k: string) => date(p[k], timeZone);
   const pipelineId = text(p["pipeline"]) ?? "";
   const stageId = text(p["dealstage"]) ?? "";
   const pipeline = pipelines.find((x) => x.id === pipelineId);
   const stageLabel = pipeline?.stages.find((s) => s.id === stageId)?.label ?? stageId;
   const soldPipeline = soldPipelines.find((x) => x.id === pipelineId);
-  const saleDate = date(p["sale_date"]);
+  const saleDate = day("sale_date");
   // A deal that fell through (cancelled, lost, does not qualify) is never a sale, even in a sold
   // pipeline or with a sale date: the customer did not go ahead.
   const fellThrough = p["hs_is_closed_lost"] === "true" || FELL_THROUGH.test(stageLabel);
@@ -690,7 +705,7 @@ export function toDealOutcome(
   const done = pipeline ? installedStages(pipeline) : [];
   const installed = !fellThrough && done.some((s) => s.id === stageId);
   const installedAt = installed
-    ? (INSTALLATION_DATES.map((k) => date(p[k])).find((x) => !!x && x <= now) ??
+    ? (INSTALLATION_DATES.map(day).find((x) => !!x && x <= now) ??
       earliest(done.map((s) => date(p[`hs_v2_date_entered_${s.id}`]))) ??
       date(p["hs_v2_date_entered_current_stage"]) ??
       now)
@@ -709,7 +724,11 @@ export function toDealOutcome(
     pipeline: pipeline?.label ?? pipelineId,
     stage: stageLabel,
     createdAt: date(p["createdate"]),
-    proposalSentAt: date(p["proposal_sent_date"]),
+    // The proposal sent date, else when the deal entered a "Proposal Sent" stage (in any pipeline:
+    // a deal moved on to an installation pipeline keeps the date it entered the sales one).
+    proposalSentAt:
+      day("proposal_sent_date") ??
+      earliest(pipelines.flatMap(proposalStages).map((s) => date(p[`hs_v2_date_entered_${s.id}`]))),
     proposalStatus: text(p["opensolar_proposal_status"]),
     lost,
     // No closed-lost reason (common for cancelled deals): the stage says why, e.g. "Customer Cancelled".
@@ -718,7 +737,7 @@ export function toDealOutcome(
     sold,
     soldAt:
       saleDate ?? (entered.length ? new Date(Math.min(...entered.map((x) => x.getTime()))) : null),
-    approvedAt: date(p["approval_date"]),
+    approvedAt: day("approval_date"),
     installedAt: sold ? installedAt : null,
     saleValue: sold ? sale.value : null,
     saleValueField: sold ? sale.field : null,
@@ -777,10 +796,41 @@ function int(v: string | null | undefined): number {
   return Number.isFinite(n) && n > 0 ? Math.trunc(n) : 0;
 }
 /** HubSpot returns ISO datetimes, YYYY-MM-DD dates, or epoch milliseconds. */
-export function date(v: string | null | undefined): Date | null {
+/**
+ * A HubSpot date or datetime. A date-only value ("2026-12-15", a date property) is a calendar day:
+ * with a time zone it is read as the start of that day there, so a proposal dated the 15th comes
+ * before a sale at 9am on the 15th (read as UTC it would be 11am in Sydney).
+ */
+export function date(v: string | null | undefined, timeZone?: string): Date | null {
   if (v == null || v === "") return null;
+  if (timeZone && /^\d{4}-\d{2}-\d{2}$/.test(v)) return startOfDay(v, timeZone);
   const d = /^\d{11,}$/.test(v) ? new Date(Number(v)) : new Date(v);
   return Number.isNaN(d.getTime()) ? null : d;
+}
+
+/** Midnight at the start of `ymd` in `timeZone`. */
+export function startOfDay(ymd: string, timeZone: string): Date | null {
+  const [y, m, d] = ymd.split("-").map(Number) as [number, number, number];
+  const utc = Date.UTC(y, m - 1, d);
+  if (Number.isNaN(utc)) return null;
+  // The zone's offset at a moment, in ms (positive east of UTC).
+  const offset = (t: number) => {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      hourCycle: "h23",
+      year: "numeric",
+      month: "numeric",
+      day: "numeric",
+      hour: "numeric",
+      minute: "numeric",
+      second: "numeric",
+    }).formatToParts(new Date(t));
+    const n = (type: string) => Number(parts.find((x) => x.type === type)?.value);
+    return Date.UTC(n("year"), n("month") - 1, n("day"), n("hour"), n("minute"), n("second")) - t;
+  };
+  // Twice, so a day that starts just after a daylight-saving change still lands on midnight.
+  const first = utc - offset(utc);
+  return new Date(utc - offset(first));
 }
 
 const earliest = (dates: (Date | null)[]): Date | null =>

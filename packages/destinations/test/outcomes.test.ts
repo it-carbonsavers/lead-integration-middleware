@@ -3,6 +3,8 @@ import {
   HubSpotOutcomeReader,
   pickCreditedDeal,
   saleValue,
+  startOfDay,
+  toDealOutcome,
   type DealOutcome,
 } from "../src/index.js";
 import { FakeHubSpotCrm } from "../../../test/fake-hubspot-crm.js";
@@ -465,5 +467,71 @@ describe("sale value and deal choice", () => {
     expect(pickCreditedDeal([other, own])!.dealId).toBe("own");
     // Without a linked deal, the customer's deals are ranked as usual.
     expect(pickCreditedDeal([other, { ...own, linked: false }])!.dealId).toBe("other");
+  });
+});
+
+describe("deal dates", () => {
+  const sales = {
+    id: "p-sales",
+    label: "NSW - Solar + Battery Sales",
+    stages: [
+      { id: "s-new", label: "New Deal" },
+      { id: "s-prop", label: "PRESENTED - PROPOSAL SENT" },
+    ],
+  };
+  const installs = {
+    id: "p-inst",
+    label: "NSW Heat Pumps - Installations",
+    stages: [
+      { id: "i-sched", label: "Installation Scheduled" },
+      { id: "i-done", label: "Installation Completed" },
+    ],
+  };
+  const now = new Date("2026-12-20T00:00:00Z");
+  const read = (properties: Record<string, string>) =>
+    toDealOutcome(
+      { id: "d1", properties } as never,
+      [sales, installs],
+      [installs],
+      now,
+      "Australia/Sydney",
+    );
+
+  it("reads a date property as the start of that day in Sydney", () => {
+    expect(startOfDay("2026-12-15", "Australia/Sydney")?.toISOString()).toBe(
+      "2026-12-14T13:00:00.000Z",
+    );
+    // Winter: no daylight saving.
+    expect(startOfDay("2026-07-15", "Australia/Sydney")?.toISOString()).toBe(
+      "2026-07-14T14:00:00.000Z",
+    );
+    const d = read({
+      pipeline: "p-inst",
+      dealstage: "i-sched",
+      proposal_sent_date: "2026-12-15",
+      sale_date: "2026-12-15",
+    });
+    expect(d.proposalSentAt?.toISOString()).toBe("2026-12-14T13:00:00.000Z");
+    expect(d.soldAt?.toISOString()).toBe("2026-12-14T13:00:00.000Z");
+  });
+
+  it("without a proposal sent date, takes when the deal entered a Proposal Sent stage", () => {
+    const d = read({
+      pipeline: "p-sales",
+      dealstage: "s-prop",
+      amount: "11999",
+      "hs_v2_date_entered_s-prop": "2026-12-15T01:30:00.000Z",
+    });
+    expect(d.proposalSentAt?.toISOString()).toBe("2026-12-15T01:30:00.000Z");
+    expect(d.quoteValue).toBe(11999);
+    // Moved on to installations: it keeps the date it entered the sales pipeline's stage.
+    const moved = read({
+      pipeline: "p-inst",
+      dealstage: "i-sched",
+      "hs_v2_date_entered_s-prop": "2026-12-15T01:30:00.000Z",
+    });
+    expect(moved.proposalSentAt?.toISOString()).toBe("2026-12-15T01:30:00.000Z");
+    // Never at that stage: no proposal.
+    expect(read({ pipeline: "p-sales", dealstage: "s-new" }).proposalSentAt).toBeNull();
   });
 });

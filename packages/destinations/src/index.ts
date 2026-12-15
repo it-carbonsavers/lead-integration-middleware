@@ -81,6 +81,7 @@ export function createOutcomeReader(
     baseUrl: deps.config.HUBSPOT_BASE_URL,
     token: (deps.env ?? process.env)[destination.credential_ref],
     soldPipelinePattern: new RegExp(deps.config.OUTCOME_SOLD_PIPELINES, "i"),
+    timeZone: deps.config.REPORT_TIMEZONE,
     ...(deps.fetch ? { fetch: deps.fetch } : {}),
     ...(deps.sleep ? { sleep: deps.sleep } : {}),
   });
