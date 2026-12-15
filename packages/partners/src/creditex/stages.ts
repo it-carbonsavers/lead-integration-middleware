@@ -166,7 +166,22 @@ export function creditexMilestones(o: StageOutcome, now: Date): Milestone[] {
       reason: d.lostReason ?? d.stage,
     });
   }
-  return sortMilestones(out);
+  return sortMilestones(inStageOrder(out));
+}
+
+/**
+ * A later stage is never timed before an earlier one: a date-only field (a proposal or installation
+ * date) reads as the start of its day, which can fall before a stage timed later that day.
+ */
+function inStageOrder(ms: Milestone[]): Milestone[] {
+  let floor: Date | null = null;
+  for (const m of ms
+    .filter((x) => RANK[x.signal])
+    .sort((a, b) => RANK[a.signal]! - RANK[b.signal]!)) {
+    if (floor && m.at < floor) m.at = floor;
+    floor = m.at;
+  }
+  return ms;
 }
 
 const earliestOf = (dates: (Date | null | undefined)[]): Date | null =>
@@ -209,6 +224,15 @@ export function dueSignals(
 ): DueSignal[] {
   const byTime = [...queued].sort((a, b) => a.at.getTime() - b.at.getTime());
   const latest = byTime.at(-1);
+  // The partner's stage now: lost if that was sent last, else the furthest stage sent. Not simply
+  // the latest time: a stage found late can be sent with an earlier time than one before it.
+  const sentStage =
+    latest?.signal === "CLOSED_LOST"
+      ? latest
+      : (byTime
+          .filter((q) => RANK[q.signal])
+          .sort((a, b) => RANK[a.signal]! - RANK[b.signal]! || a.at.getTime() - b.at.getTime())
+          .at(-1) ?? latest);
   const lastOf = (code: PartnerSignalCode) => byTime.filter((q) => q.signal === code).at(-1);
   const day = (d: Date | null | undefined) =>
     d ? new Intl.DateTimeFormat("en-CA", { timeZone }).format(d) : null;
@@ -254,7 +278,7 @@ export function dueSignals(
   // sent (with a newer time it would move the partner's stage back).
   const newerDue = due.some((d) => latest && d.at.getTime() > latest.at.getTime());
   for (const u of updates) {
-    if (u.m.signal === latest?.signal && !newerDue)
+    if (u.m.signal === sentStage?.signal && !newerDue)
       due.push({ ...u.m, at: now, kind: "update", changed: u.changed, older: false });
   }
 

@@ -438,3 +438,53 @@ describe("a proposal and a sale on the same day", () => {
     expect(due).toEqual([expect.objectContaining({ signal: "PROPOSAL_SENT", older: true })]);
   });
 });
+
+describe("stage order", () => {
+  it("never times a later stage before an earlier one", () => {
+    // Sold at 9:14 am; the installation date (a date) reads as midnight that day.
+    const ms = creditexMilestones(
+      outcome({
+        contactedAt: at("2026-12-13T23:00:00Z"),
+        deal: deal({
+          sold: true,
+          soldAt: at("2026-12-14T22:14:55Z"),
+          saleValue: 4879,
+          installedAt: at("2026-12-14T13:00:00Z"),
+        }),
+      }),
+      NOW,
+    );
+    const installed = ms.find((m) => m.signal === "INSTALLATION_COMPLETED")!;
+    expect(installed.at).toEqual(at("2026-12-14T22:14:55Z"));
+    // The installation date sent is unchanged.
+    expect(installed.eventDate).toEqual(at("2026-12-14T13:00:00Z"));
+  });
+
+  it("sends an amount change for the furthest stage sent, even if a lower one has a later time", () => {
+    // Contacted was sent at 9:41; the proposal, found later, was sent timed at midnight.
+    const due = dueSignals(
+      creditexMilestones(
+        outcome({
+          contactedAt: at("2026-12-14T22:41:03Z"),
+          deal: deal({ proposalSentAt: at("2026-12-14T13:00:00Z"), quoteValue: 12000 }),
+        }),
+        NOW,
+      ),
+      [
+        queued("PROPOSAL_SENT", "2026-12-14T13:00:00Z", { amount: 11999 }),
+        queued("CONTACTED", "2026-12-14T22:41:03Z"),
+      ],
+      NOW,
+      TZ,
+    );
+    expect(due).toEqual([
+      expect.objectContaining({
+        signal: "PROPOSAL_SENT",
+        kind: "update",
+        amount: 12000,
+        changed: ["amount"],
+        at: NOW,
+      }),
+    ]);
+  });
+});
