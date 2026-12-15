@@ -121,6 +121,7 @@ export async function raiseCreditexSignals(
         deal,
       },
       now,
+      config.REPORT_TIMEZONE,
     );
     const queued: QueuedSignal[] = queuedRows
       .filter((q) => q.lead_id === lead.id)

@@ -488,3 +488,36 @@ describe("stage order", () => {
     ]);
   });
 });
+
+describe("contacted and a proposal on the same day", () => {
+  it("keeps the Lead's exact stage time and times the proposal after it", () => {
+    // Qualified at 9:41 am Sydney; the proposal date (15 Dec) reads as midnight that day.
+    const ms = creditexMilestones(
+      outcome({
+        contactedAt: at("2026-12-14T22:41:03Z"),
+        deal: deal({ proposalSentAt: at("2026-12-14T13:00:00Z"), quoteValue: 11999 }),
+      }),
+      NOW,
+      TZ,
+    );
+    expect(ms.map((m) => [m.signal, m.at])).toEqual([
+      ["CONTACTED", at("2026-12-14T22:41:03Z")],
+      ["PROPOSAL_SENT", at("2026-12-14T22:41:03Z")],
+    ]);
+  });
+
+  it("takes a proposal from an earlier day as the contact time", () => {
+    const ms = creditexMilestones(
+      outcome({
+        contactedAt: at("2026-12-09T23:00:00Z"),
+        deal: deal({ proposalSentAt: at("2026-12-03T13:00:00Z") }),
+      }),
+      NOW,
+      TZ,
+    );
+    expect(ms.map((m) => [m.signal, m.at])).toEqual([
+      ["CONTACTED", at("2026-12-03T13:00:00Z")],
+      ["PROPOSAL_SENT", at("2026-12-03T13:00:00Z")],
+    ]);
+  });
+});

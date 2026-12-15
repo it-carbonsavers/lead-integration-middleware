@@ -62,7 +62,7 @@ export interface StageOutcome {
 
 /** A stage the lead has reached, ready to become a signal. */
 export type Milestone = Omit<PartnerSignalInput, "refId" | "remarks"> & {
-  /** The CRM has no time for this stage: `at` is when we noticed it. */
+  /** `at` is not the CRM's own time for this stage: when we noticed it, or moved to keep stage order. */
   estimated?: boolean;
 };
 
@@ -105,12 +105,23 @@ const RANK: Partial<Record<PartnerSignalCode, number>> = {
  * installed and lost come from the Ref ID's own deal; a Ref ID with no deal is lost when the CRM
  * lead is disqualified or lost.
  */
-export function creditexMilestones(o: StageOutcome, now: Date): Milestone[] {
+export function creditexMilestones(
+  o: StageOutcome,
+  now: Date,
+  timeZone = "Australia/Sydney",
+): Milestone[] {
   const out: Milestone[] = [];
   const d = o.deal;
   // Spoken to: the CRM lead reached a stage past calling, or the deal has a proposal or sale
-  // (whichever came first: a proposal cannot come before the customer was spoken to).
-  const reached = earliestOf([o.contactedAt, d?.proposalSentAt, d?.sold ? d.soldAt : null]);
+  // (whichever came first: a proposal cannot come before the customer was spoken to). A proposal
+  // or sale date on the same day as the Lead's stage time does not beat it: such a date is only a
+  // day (read as midnight), while the stage time is exact. The later stages then follow it.
+  const proof = earliestOf([d?.proposalSentAt, d?.sold ? d.soldAt : null]);
+  const day = (x: Date) => new Intl.DateTimeFormat("en-CA", { timeZone }).format(x);
+  const reached =
+    o.contactedAt && proof && proof < o.contactedAt && day(proof) === day(o.contactedAt)
+      ? o.contactedAt
+      : earliestOf([o.contactedAt, proof]);
   if (reached) {
     out.push({
       signal: "CONTACTED",
@@ -178,7 +189,8 @@ function inStageOrder(ms: Milestone[]): Milestone[] {
   for (const m of ms
     .filter((x) => RANK[x.signal])
     .sort((a, b) => RANK[a.signal]! - RANK[b.signal]!)) {
-    if (floor && m.at < floor) m.at = floor;
+    // Moved, the time is not the CRM's own: not a reason to treat the stage as entered again.
+    if (floor && m.at < floor) Object.assign(m, { at: floor, estimated: true });
     floor = m.at;
   }
   return ms;
