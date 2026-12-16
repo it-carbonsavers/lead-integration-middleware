@@ -21,7 +21,7 @@ export interface PartnerSignalInput {
   /** The partner's reference for the lead (CrediteX_Ref_ID). */
   refId: string;
   signal: PartnerSignalCode;
-  /** When the stage changed. */
+  /** When the stage changed (ours: the partner gets the send time as signal_time). */
   at: Date;
   /** Our CRM stage name that raised the signal. */
   partnerStatus: string;
@@ -60,10 +60,41 @@ export function creditexSignalBody(input: PartnerSignalInput, timeZone: string):
     signal_time: zonedIsoTime(input.at, timeZone),
     amount,
     event_date: input.eventDate ? zonedIsoTime(input.eventDate, timeZone).slice(0, 10) : "",
-    reason: input.reason?.trim() ?? "",
-    partner_status: input.partnerStatus,
-    remarks: input.remarks?.trim().slice(0, SIGNAL_REMARKS_MAX) ?? "",
+    reason: plainText(input.reason),
+    partner_status: plainText(input.partnerStatus),
+    remarks: plainText(input.remarks).slice(0, SIGNAL_REMARKS_MAX),
   };
+}
+
+/** Signals whose event_date the partner wants always filled (else the send date). */
+const DATED: readonly string[] = ["CLOSED_WON", "INSTALLATION_COMPLETED"];
+
+/**
+ * The body as it goes out: signal_time is the time it is sent (the partner ignores a signal older
+ * than the last one it received), and a won or installed signal without a date gets the send date.
+ */
+export function atSendTime(
+  payload: PartnerSignalBody,
+  sentAt: Date,
+  timeZone: string,
+): PartnerSignalBody {
+  const signalTime = zonedIsoTime(sentAt, timeZone);
+  return {
+    ...payload,
+    signal_time: signalTime,
+    event_date:
+      payload.event_date || !DATED.includes(payload.signal)
+        ? payload.event_date
+        : signalTime.slice(0, 10),
+  };
+}
+
+/** CRM text without emojis (the partner's system does not show them cleanly). */
+export function plainText(v: string | null | undefined): string {
+  return (v ?? "")
+    .replace(/\p{Extended_Pictographic}|\p{Emoji_Modifier}|\u200d|\ufe0f|\u20e3/gu, "")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 /**

@@ -9,6 +9,7 @@ import { Writable } from "node:stream";
 import type { FastifyInstance } from "fastify";
 import pino from "pino";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { vi } from "vitest";
 import { QUEUES } from "@lim/core";
 import { addPartnerSignals, createDestination, createOrganisation, createPlatform } from "@lim/db";
 import type { PgBoss } from "@lim/jobs";
@@ -171,19 +172,20 @@ afterAll(async () => {
 });
 
 describe("send-partner-signals", () => {
-  it("sends a lead's signals oldest first as JSON and marks them sent", async () => {
+  it("sends a lead's signals oldest first as JSON, timed when sent, and marks them sent", async () => {
     const lead = await creditexLead();
     await addSignal(lead, "CONTACTED", "2026-12-01T03:05:00Z", "Contact made");
     await addSignal(lead, "LEAD_ACCEPTED", "2026-12-01T02:20:00Z", "Lead created");
 
-    const r = await sendLeadSignals(deps(), job(lead.id));
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-16T01:00:00.400Z") });
+    const r = await sendLeadSignals(deps(), job(lead.id)).finally(() => vi.useRealTimers());
     expect(r).toEqual({ status: "done", sent: 2 });
 
     expect(received.map((b) => JSON.parse(b))).toEqual([
       {
         crediteX_ref_id: lead.ref,
         signal: "LEAD_ACCEPTED",
-        signal_time: "2026-12-01T13:20:00+11:00",
+        signal_time: "2026-12-16T12:00:00+11:00",
         amount: "",
         event_date: "",
         reason: "",
@@ -193,7 +195,8 @@ describe("send-partner-signals", () => {
       {
         crediteX_ref_id: lead.ref,
         signal: "CONTACTED",
-        signal_time: "2026-12-01T14:05:00+11:00",
+        // Each one later than the last, so the partner keeps them all.
+        signal_time: "2026-12-16T12:00:01+11:00",
         amount: "",
         event_date: "",
         reason: "",
@@ -211,6 +214,31 @@ describe("send-partner-signals", () => {
     // Nothing left: a second run sends nothing.
     expect(await sendLeadSignals(deps(), job(lead.id))).toEqual({ status: "done", sent: 0 });
     expect(received).toHaveLength(2);
+  });
+
+  it("times a new signal after the last one the partner was given", async () => {
+    const lead = await creditexLead();
+    await addSignal(lead, "LEAD_ACCEPTED", "2026-12-01T02:20:00Z");
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-16T01:00:00Z") });
+    try {
+      await sendLeadSignals(deps(), job(lead.id));
+      await addSignal(lead, "CONTACTED", "2026-12-01T03:05:00Z");
+      await sendLeadSignals(deps(), job(lead.id)); // same second
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(received.map((b) => JSON.parse(b).signal_time)).toEqual([
+      "2026-12-16T12:00:00+11:00",
+      "2026-12-16T12:00:01+11:00",
+    ]);
+  });
+
+  it("fills a won signal's missing date won with the send date", async () => {
+    const lead = await creditexLead();
+    await addSignal(lead, "CLOSED_WON", "2026-12-08T00:00:00Z");
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-16T01:00:00Z") });
+    await sendLeadSignals(deps(), job(lead.id)).finally(() => vi.useRealTimers());
+    expect(JSON.parse(received[0]!).event_date).toBe("2026-12-16");
   });
 
   it("sends signals with the same time in stage order", async () => {

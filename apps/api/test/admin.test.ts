@@ -422,6 +422,13 @@ describe("leads in the admin API", () => {
 
     // Nothing failed any more.
     expect((await op.post(`/leads/${refs["alex"]}/signals/resend`)).statusCode).toBe(409);
+
+    // Resending the current status: not for analysts; a lead that is not a Creditex lead with a
+    // HubSpot outcome has none to send.
+    expect((await analyst.post(`/leads/${refs["alex"]}/signals/resend-current`)).statusCode).toBe(
+      403,
+    );
+    expect((await op.post(`/leads/${refs["alex"]}/signals/resend-current`)).statusCode).toBe(409);
   });
 
   it("exports CSV (masked, formula-safe) and audits it", async () => {
