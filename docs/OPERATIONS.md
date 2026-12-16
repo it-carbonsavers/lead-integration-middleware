@@ -14,6 +14,13 @@ Open the lead, read the delivery attempts, fix the cause, then **Retry delivery*
 
 Open the lead, read the **Signals to Creditex** card, fix the cause, then **Resend failed signals**. See the [Creditex README](../packages/partners/src/creditex/README.md).
 
+## Test leads
+
+A super admin can remove a test lead from the portal with **Delete test lead** on its page (type
+its source reference to confirm). It removes the lead and its history for good and is audited.
+HubSpot and the lead source are not changed. Not possible while the lead is being delivered or when
+a consent recording is linked.
+
 ## Recordings
 
 - **Not matched:** link the file to its lead from Consent Recordings → Recording files.

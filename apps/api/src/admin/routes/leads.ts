@@ -9,6 +9,7 @@
  *   POST /leads/:ref/retry     re-queue failed / dead_letter lead (permission leads.operate, audited)
  *   POST /leads/:ref/signals/resend  send failed partner signals again (leads.operate, audited)
  *   POST /leads/:ref/signals/resend-current  send the current status again (leads.operate, audited)
+ *   POST /leads/:ref/delete       delete a (test) lead for good (leads.delete, audited)
  *   GET  /submissions          inbound submissions incl. rejected ones
  */
 
@@ -20,6 +21,7 @@ import { decrypt, problems } from "@lim/core";
 import { PARTNER_SIGNAL_CODES } from "@lim/partners";
 import { decryptLeadPii, writeAudit } from "@lim/db";
 import {
+  deleteLead,
   requeueLead,
   resendCurrentSignal,
   resendFailedSignals,
@@ -612,6 +614,28 @@ export async function adminLeadRoutes(app: FastifyInstance, opts: AdminRouteOpti
       try {
         const resent = await resendFailedSignals(db, boss, req.params.ref, actorOf(req));
         return { ok: true, resent };
+      } catch (e) {
+        if (e instanceof LeadOpError) throw problems.conflict(e.message);
+        throw e;
+      }
+    },
+  );
+
+  r.post(
+    "/leads/:ref/delete",
+    {
+      preHandler: requirePermission("leads.delete"),
+      schema: {
+        params: refParam,
+        body: z.object({ confirm_source_ref: z.string().min(1).max(200) }),
+      },
+    },
+    async (req) => {
+      await loadLead(req.params.ref, req.admin!);
+      if (isProviderUser(req.admin!)) throw problems.notFound();
+      try {
+        await deleteLead(db, req.params.ref, req.body.confirm_source_ref, actorOf(req));
+        return { ok: true };
       } catch (e) {
         if (e instanceof LeadOpError) throw problems.conflict(e.message);
         throw e;

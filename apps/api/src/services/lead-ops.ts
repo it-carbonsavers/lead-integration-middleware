@@ -166,3 +166,68 @@ export async function resendCurrentSignal(
   });
   return queued;
 }
+
+/** Lead statuses still being worked on: such a lead cannot be deleted until it settles. */
+const IN_FLIGHT = ["received", "queued", "delivering", "retry_scheduled"];
+
+/**
+ * Deletes a lead for good, with everything we hold about it (its submission, delivery attempts,
+ * activity, HubSpot outcome and partner signals), for test leads. The caller must name the lead's
+ * source reference as a check. Nothing is changed in the CRM or at the lead source. Refused while
+ * the lead is being delivered, or when a consent recording is linked to it. Audited (no personal
+ * data: the lead ref, source reference and source).
+ */
+export async function deleteLead(
+  db: Kysely<Database>,
+  leadRef: string,
+  confirmSourceRef: string,
+  actor: Actor,
+): Promise<void> {
+  await db.transaction().execute(async (trx) => {
+    const lead = await trx
+      .selectFrom("leads as l")
+      .innerJoin("platforms as p", "p.id", "l.platform_id")
+      .select(["l.id", "l.status", "l.organisation_id", "l.external_lead_id", "p.code as platform"])
+      .where("l.lead_ref", "=", leadRef)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!lead) throw new LeadOpError("lead not found");
+    if (confirmSourceRef.trim() !== lead.external_lead_id)
+      throw new LeadOpError("the source reference typed does not match this lead");
+    if (IN_FLIGHT.includes(lead.status))
+      throw new LeadOpError(`the lead is still being delivered (${lead.status}): try again later`);
+    const recording = await trx
+      .selectFrom("consent_recordings")
+      .select("id")
+      .where("lead_id", "=", lead.id)
+      .executeTakeFirst();
+    if (recording)
+      throw new LeadOpError("a consent recording is linked to this lead: it cannot be deleted");
+
+    await trx.deleteFrom("lead_events").where("lead_id", "=", lead.id).execute();
+    await trx.deleteFrom("delivery_attempts").where("lead_id", "=", lead.id).execute();
+    await trx.deleteFrom("submissions").where("lead_id", "=", lead.id).execute();
+    await trx.deleteFrom("mock_destination_records").where("lead_ref", "=", leadRef).execute();
+    // Leads flagged as a possible duplicate of it keep the flag, without the link.
+    await trx
+      .updateTable("leads")
+      .set({ possible_duplicate_of: null })
+      .where("possible_duplicate_of", "=", lead.id)
+      .execute();
+    // Its HubSpot outcome, deals and partner signals go with it (ON DELETE CASCADE).
+    await trx.deleteFrom("leads").where("id", "=", lead.id).execute();
+
+    await writeAudit(trx, {
+      actorType: actor.type,
+      actorId: actor.id ?? null,
+      actorLabel: actor.label ?? null,
+      organisationId: lead.organisation_id,
+      action: "lead.deleted",
+      requestId: actor.requestId ?? null,
+      ip: actor.ip ?? null,
+      targetType: "lead",
+      targetId: leadRef,
+      detail: { source_ref: lead.external_lead_id, source: lead.platform },
+    });
+  });
+}

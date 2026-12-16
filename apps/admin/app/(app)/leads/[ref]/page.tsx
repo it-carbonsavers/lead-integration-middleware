@@ -1,9 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { useState } from "react";
-import { ChevronDown, Eye, FileAudio, RefreshCw, Send } from "lucide-react";
+import { ChevronDown, Eye, FileAudio, RefreshCw, Send, Trash2 } from "lucide-react";
 import { api } from "@/lib/api";
 import { can, isProvider, useMe } from "@/lib/me";
 import {
@@ -12,9 +12,12 @@ import {
   CardSkeleton,
   EmptyState,
   ErrorBanner,
+  Field,
   fmtDate,
+  Input,
   KeyValue,
   KeyValueSkeleton,
+  Modal,
   Notice,
   PageHeader,
   Skeleton,
@@ -140,6 +143,7 @@ export default function LeadDetailPage() {
   );
   const [revealed, setRevealed] = useState<Revealed | null>(null);
   const [actionError, setActionError] = useState<unknown>(null);
+  const [deleting, setDeleting] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [signalMessage, setSignalMessage] = useState<string | null>(null);
   const [showTech, setShowTech] = useState(false);
@@ -249,13 +253,27 @@ export default function LeadDetailPage() {
         }
         description={`Lead ${d.lead_ref} · source reference ${d.external_lead_id} · received ${fmtDate(d.received_at)}`}
         actions={
-          can(me, "leads.operate") && failed ? (
-            <Button icon={RefreshCw} onClick={retry}>
-              Retry delivery
-            </Button>
-          ) : null
+          <>
+            {can(me, "leads.operate") && failed ? (
+              <Button icon={RefreshCw} onClick={retry}>
+                Retry delivery
+              </Button>
+            ) : null}
+            {can(me, "leads.delete") ? (
+              <Button variant="danger" icon={Trash2} onClick={() => setDeleting(true)}>
+                Delete test lead
+              </Button>
+            ) : null}
+          </>
         }
       />
+      {deleting && (
+        <DeleteLeadDialog
+          leadRef={d.lead_ref}
+          sourceRef={d.external_lead_id}
+          onClose={() => setDeleting(false)}
+        />
+      )}
       <ErrorBanner error={actionError ?? error} onRetry={error ? reload : undefined} />
       {message && (
         <Notice tone="success" onClose={() => setMessage(null)}>
@@ -687,5 +705,73 @@ function SignalsCard({
         })}
       </ul>
     </Card>
+  );
+}
+
+/**
+ * Deletes a test lead for good, after the user types its source reference. Only this portal's
+ * copy goes: HubSpot and the lead source are not changed.
+ */
+function DeleteLeadDialog({
+  leadRef,
+  sourceRef,
+  onClose,
+}: {
+  leadRef: string;
+  sourceRef: string;
+  onClose: () => void;
+}) {
+  const router = useRouter();
+  const [typed, setTyped] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const matches = typed.trim() === sourceRef;
+  return (
+    <Modal
+      title="Delete test lead"
+      description={`${leadRef} · source reference ${sourceRef}`}
+      onClose={onClose}
+      busy={busy}
+    >
+      <form
+        className="space-y-4"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!matches || busy) return;
+          setBusy(true);
+          setError(null);
+          api
+            .post(`/leads/${leadRef}/delete`, { confirm_source_ref: typed.trim() })
+            .then(() => router.push("/leads"))
+            .catch((err: unknown) => {
+              setError(err);
+              setBusy(false);
+            });
+        }}
+      >
+        <p className="text-sm text-slate-600">
+          This removes the lead from this portal for good, with its delivery history, activity and
+          signals to the lead source. It stops counting in reports. It can&apos;t be undone. HubSpot
+          and the lead source are not changed. Use this for test leads only.
+        </p>
+        <ErrorBanner error={error} />
+        <Field label={`Type the source reference (${sourceRef}) to confirm`}>
+          <Input
+            autoFocus
+            value={typed}
+            onChange={(e) => setTyped(e.target.value)}
+            autoComplete="off"
+          />
+        </Field>
+        <div className="flex justify-end gap-2">
+          <Button type="button" variant="ghost" onClick={onClose} disabled={busy}>
+            Cancel
+          </Button>
+          <Button type="submit" variant="danger" icon={Trash2} loading={busy} disabled={!matches}>
+            Delete lead
+          </Button>
+        </div>
+      </form>
+    </Modal>
   );
 }
