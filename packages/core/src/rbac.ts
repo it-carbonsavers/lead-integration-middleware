@@ -9,6 +9,8 @@ export const PERMISSIONS = [
   "leads.pii_reveal",
   "leads.operate",
   "leads.export",
+  /** Delete a lead for good (test leads): super admins only. */
+  "leads.delete",
   "recordings.read",
   "recordings.play",
   "recordings.link",
@@ -26,7 +28,7 @@ export const ROLES: Record<string, { description: string; permissions: readonly 
   super_admin: { description: "Full access including user management", permissions: PERMISSIONS },
   admin: {
     description: "Operate the platform; no user management",
-    permissions: PERMISSIONS.filter((p) => p !== "users.manage"),
+    permissions: PERMISSIONS.filter((p) => p !== "users.manage" && p !== "leads.delete"),
   },
   compliance: {
     description: "Review leads, consent recordings and audit trail",
@@ -87,6 +89,7 @@ export type AuditAction =
   | "lead.retry_requested"
   | "lead.signal_resend_requested"
   | "lead.signal_current_resent"
+  | "lead.deleted"
   | "lead.view"
   | "lead.search"
   | "lead.pii_reveal"

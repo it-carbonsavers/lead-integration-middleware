@@ -431,6 +431,88 @@ describe("leads in the admin API", () => {
     expect((await op.post(`/leads/${refs["alex"]}/signals/resend-current`)).statusCode).toBe(409);
   });
 
+  it("lets super admins delete a test lead for good, after typing its source reference", async () => {
+    await submit(
+      keyA,
+      { customer: { first_name: "Test", last_name: "Delete", phone: "0491 570 999" } },
+      "todelete",
+    );
+    const ref = refs["todelete"]!;
+    const lead = await t.db
+      .selectFrom("leads")
+      .select(["id", "external_lead_id"])
+      .where("lead_ref", "=", ref)
+      .executeTakeFirstOrThrow();
+    const body = { confirm_source_ref: lead.external_lead_id };
+
+    // Operators and analysts cannot.
+    const op = as((await loginAs("op@test.local")).cookie);
+    expect((await op.post(`/leads/${ref}/delete`, body)).statusCode).toBe(403);
+    // Not while it is being delivered.
+    await t.db.updateTable("leads").set({ status: "queued" }).where("id", "=", lead.id).execute();
+    expect((await admin.post(`/leads/${ref}/delete`, body)).statusCode).toBe(409);
+    await t.db
+      .updateTable("leads")
+      .set({ status: "delivered" })
+      .where("id", "=", lead.id)
+      .execute();
+    // The source reference must match.
+    const wrong = await admin.post(`/leads/${ref}/delete`, { confirm_source_ref: "CX-OTHER" });
+    expect(wrong.statusCode).toBe(409);
+
+    await t.db
+      .insertInto("partner_signals")
+      .values({
+        lead_id: lead.id,
+        ref_id: lead.external_lead_id,
+        signal: "LEAD_ACCEPTED",
+        signal_time: new Date(),
+        payload: JSON.stringify({ signal: "LEAD_ACCEPTED" }),
+        status: "sent",
+      })
+      .execute();
+    // Another lead flagged as a possible duplicate of it (put back afterwards).
+    const dup = await t.db
+      .selectFrom("leads")
+      .select("possible_duplicate_of")
+      .where("lead_ref", "=", refs["dup"]!)
+      .executeTakeFirstOrThrow();
+    await t.db
+      .updateTable("leads")
+      .set({ possible_duplicate_of: lead.id })
+      .where("lead_ref", "=", refs["dup"]!)
+      .execute();
+    expect((await admin.post(`/leads/${ref}/delete`, body)).json()).toEqual({ ok: true });
+    expect((await admin.get(`/leads/${refs["dup"]}`)).statusCode).toBe(200);
+    await t.db
+      .updateTable("leads")
+      .set({ possible_duplicate_of: dup.possible_duplicate_of })
+      .where("lead_ref", "=", refs["dup"]!)
+      .execute();
+
+    expect((await admin.get(`/leads/${ref}`)).statusCode).toBe(404);
+    const left = async (table: "lead_events" | "submissions" | "partner_signals") =>
+      (
+        await t.db
+          .selectFrom(table)
+          .select(sql<number>`count(*)::int`.as("n"))
+          .where("lead_id", "=", lead.id)
+          .executeTakeFirstOrThrow()
+      ).n;
+    expect([
+      await left("lead_events"),
+      await left("submissions"),
+      await left("partner_signals"),
+    ]).toEqual([0, 0, 0]);
+    const audit = await t.db
+      .selectFrom("audit_log")
+      .select("detail")
+      .where("action", "=", "lead.deleted")
+      .where("target_id", "=", ref)
+      .executeTakeFirstOrThrow();
+    expect(audit.detail).toEqual({ source_ref: lead.external_lead_id, source: "PRVA" });
+  });
+
   it("exports CSV (masked, formula-safe) and audits it", async () => {
     const res = await admin.get("/leads/export.csv?platform=PRVA");
     expect(res.statusCode).toBe(200);
