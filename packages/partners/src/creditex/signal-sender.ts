@@ -2,9 +2,11 @@
  * Creditex status signals (API 2 of 2: us → Creditex).
  *
  * send-partner-signals job: POSTs a lead's pending status signals to the partner (Creditex), one
- * at a time, oldest first. Only HTTP 200 counts as received. Any other answer, or none, stops the
- * run: the job is retried with back-off and sends the same body again (same signal_time). When the
- * retries run out the signal is marked failed and staff are notified; staff can resend it.
+ * at a time, oldest first. Each goes out timed when it is first sent (the partner ignores a signal
+ * older than the last one it received), always later than the lead's last one. Only HTTP 200
+ * counts as received. Any other answer, or none, stops the run: the job is retried with back-off
+ * and sends the same body again (same signal_time). When the retries run out the signal is marked
+ * failed and staff are notified; staff can resend it.
  *
  * The signal URL is a credential: it is never logged or stored with an error.
  */
@@ -13,7 +15,7 @@ import { sql, type Kysely } from "kysely";
 import type { Logger } from "pino";
 import type { Env } from "@lim/config";
 import { QUEUES } from "@lim/core";
-import { PARTNER_SIGNAL_CODES } from "./signal-body.js";
+import { atSendTime, PARTNER_SIGNAL_CODES, type PartnerSignalBody } from "./signal-body.js";
 import { leadsWithPendingSignals, type Database } from "@lim/db";
 import { notify, type Mailer } from "@lim/notify";
 
@@ -67,7 +69,7 @@ async function runLeadSignals(deps: SignalDeps, job: SignalJob): Promise<SignalR
 
     const pending = await trx
       .selectFrom("partner_signals")
-      .select(["id", "ref_id", "signal", "payload"])
+      .select(["id", "ref_id", "signal", "payload", "attempts"])
       .where("lead_id", "=", leadId)
       .where("status", "=", "pending")
       .orderBy("signal_time")
@@ -76,14 +78,37 @@ async function runLeadSignals(deps: SignalDeps, job: SignalJob): Promise<SignalR
       .orderBy("created_at")
       .execute();
 
+    // The last time the partner was given for this lead: each new signal goes out after it.
+    const before = await trx
+      .selectFrom("partner_signals")
+      .select("payload")
+      .where("lead_id", "=", leadId)
+      .where("status", "=", "sent")
+      .execute();
+    let last = Math.max(0, ...before.map((b) => sentTime(b.payload)));
+
     let sent = 0;
     for (const s of pending) {
-      const answer = await post(doFetch, url, s.payload);
+      // Timed now when first sent; a retry sends the same body, with its original time.
+      const stored = (
+        typeof s.payload === "string" ? JSON.parse(s.payload) : s.payload
+      ) as PartnerSignalBody;
+      const payload =
+        s.attempts > 0
+          ? stored
+          : atSendTime(
+              stored,
+              new Date(Math.max(Math.floor(Date.now() / 1000) * 1000, last + 1000)),
+              config.REPORT_TIMEZONE,
+            );
+      last = Math.max(last, sentTime(payload));
+      const answer = await post(doFetch, url, payload);
       if (answer.ok) {
         await trx
           .updateTable("partner_signals")
           .set({
             status: "sent",
+            payload: JSON.stringify(payload),
             attempts: sql`attempts + 1`,
             http_status: answer.httpStatus,
             last_error: null,
@@ -100,6 +125,7 @@ async function runLeadSignals(deps: SignalDeps, job: SignalJob): Promise<SignalR
         .updateTable("partner_signals")
         .set({
           status: exhausted ? "failed" : "pending",
+          payload: JSON.stringify(payload),
           attempts: sql`attempts + 1`,
           http_status: answer.httpStatus,
           last_error: answer.error,
@@ -184,4 +210,10 @@ export async function sweepPendingSignals(
   for (const id of leads) await queueLead(id);
   if (leads.length) deps.log.info({ leads: leads.length }, "pending partner signals queued");
   return leads.length;
+}
+
+/** The signal_time of a stored body, in milliseconds (0 when there is none). */
+function sentTime(payload: unknown): number {
+  const t = Date.parse(String((payload as { signal_time?: unknown } | null)?.signal_time ?? ""));
+  return Number.isFinite(t) ? t : 0;
 }

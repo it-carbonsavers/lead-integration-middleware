@@ -124,6 +124,7 @@ const EVENT_LABEL: Record<string, string> = {
   delivery_failed: "Delivery failed",
   retry_requested: "Retry requested by an administrator",
   signal_resend_requested: "Resend of failed signals to Creditex requested by an administrator",
+  signal_current_resent: "Current status sent to Creditex again by an administrator",
   consent_recording_matched: "Consent recording matched",
   consent_recording_overdue: "Consent recording overdue",
   consent_status_synced: "CRM updated with consent status",
@@ -215,6 +216,21 @@ export default function LeadDetailPage() {
       await new Promise((r) => setTimeout(r, 3000));
       await reload();
       // the list now shows each signal's status, so the notice has done its job
+      setSignalMessage(null);
+    } catch (e) {
+      setActionError(e);
+    }
+  }
+
+  async function resendCurrent() {
+    setActionError(null);
+    try {
+      await api.post<{ queued: number }>(`/leads/${ref}/signals/resend-current`);
+      setSignalMessage(
+        "The current status is queued to send again. The list updates in a few seconds.",
+      );
+      await new Promise((r) => setTimeout(r, 3000));
+      await reload();
       setSignalMessage(null);
     } catch (e) {
       setActionError(e);
@@ -385,6 +401,7 @@ export default function LeadDetailPage() {
               refreshing={refreshing}
               canResend={can(me, "leads.operate")}
               onResend={resend}
+              onResendCurrent={resendCurrent}
               message={signalMessage}
               onCloseMessage={() => setSignalMessage(null)}
             />
@@ -576,12 +593,13 @@ const SIGNAL_LABEL: Record<string, string> = {
 };
 const money = new Intl.NumberFormat("en-AU", { style: "currency", currency: "AUD" });
 
-/** The status signals sent to Creditex for this Ref ID, and a way to send failed ones again. */
+/** The status signals sent to Creditex for this Ref ID, and ways to send them again. */
 function SignalsCard({
   signals,
   refreshing,
   canResend,
   onResend,
+  onResendCurrent,
   message,
   onCloseMessage,
 }: {
@@ -589,6 +607,8 @@ function SignalsCard({
   refreshing: boolean;
   canResend: boolean;
   onResend: () => Promise<void>;
+  /** Sends the lead's current status again (when the partner missed it). */
+  onResendCurrent: () => Promise<void>;
   /** Shown in the card, next to the button that caused it. */
   message: string | null;
   onCloseMessage: () => void;
@@ -603,6 +623,10 @@ function SignalsCard({
         canResend && failed > 0 ? (
           <Button size="sm" icon={Send} onClick={onResend}>
             Resend failed signals
+          </Button>
+        ) : canResend && signals.some((s) => s.status === "sent") ? (
+          <Button size="sm" variant="secondary" icon={Send} onClick={onResendCurrent}>
+            Resend current status
           </Button>
         ) : null
       }

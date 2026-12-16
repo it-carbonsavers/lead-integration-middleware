@@ -77,8 +77,13 @@ A customer who picks several products arrives as several leads (one Ref ID each)
 ## Status signals
 
 Signals are POSTed as JSON to `CREDITEX_SIGNAL_URL`, one per Ref ID per stage. The body holds the
-Ref ID, the signal, its time (ISO 8601 with seconds and the Sydney offset), our stage name, and
-where it applies an amount, a date (`YYYY-MM-DD`), a reason and a remark. As Creditex asked, all
+Ref ID, the signal, `signal_time`, our stage name (plain text, no emojis), and where it applies an
+amount, a date (`YYYY-MM-DD`), a reason and a remark.
+
+`signal_time` is when the signal is sent (ISO 8601 with seconds and the Sydney offset), each later
+than the lead's last one: Creditex ignores a signal older than the last it received. The real dates
+go in `event_date` (date won, installation date), always filled for those two (else the send date).
+The "Time" column below only decides the order signals are sent in. As Creditex asked, all
 eight keys are always sent and every value is text: a field that does not apply is `""`, and the
 amount has two decimals (`"12500.00"`). Only HTTP 200 counts as received. It holds no personal
 data.
@@ -86,7 +91,7 @@ data.
 | Signal | Sent when | Time | Extra |
 |---|---|---|---|
 | `LEAD_ACCEPTED` | The lead reaches HubSpot | Delivery | |
-| `CONTACTED` | The HubSpot Lead reaches Requested Call Back, Qualified or Disqualified (not Attempt 1-12 or Connected/Voicemail; not when disqualified as never reached). Else the deal reaches a proposal or sale | When the Lead first entered that stage | |
+| `CONTACTED` | The HubSpot Lead reaches Requested Call Back, Qualified or Disqualified (not Attempt 1-12 or Connected/Voicemail; not when disqualified as never reached). Else the deal reaches a proposal or sale | When the Lead first entered that stage | Stage name: that Lead stage, else "Contacted" |
 | `PROPOSAL_SENT` | The deal has a proposal sent date, or entered a "Proposal Sent" stage | That date (a date is the start of the day, Sydney) | Quote amount |
 | `CLOSED_WON` | The deal is sold | Sale date | Sale amount, date won |
 | `INSTALLATION_COMPLETED` | The deal reaches its pipeline's installation-completed stage, or a later one | Installation date (see below) | Sale amount, installation date |
@@ -98,7 +103,7 @@ the deal's installation date, hot water installation date and HVAC installation 
 in and not in the future. If none is, it's the date the deal reached that stage.
 
 Stage signals depend on the outcome sync (`OUTCOME_SYNC_ENABLED`), which runs every 15 minutes. A
-signal can arrive up to about 15 minutes after the change, but carries the time of the change.
+signal can arrive up to about 15 minutes after the change.
 
 ### Which deal a Ref ID follows
 
@@ -110,8 +115,9 @@ product can be won while another is lost.
 - Several deals for one product: the one furthest along is followed.
 - No deal for the product: a deal whose pipeline names no product stands in.
 - Deals for products Creditex didn't send (upsells) are ignored.
-- Solar + Battery pipelines cover both products: both Ref IDs follow that deal and get its full
-  amount, each with the remark "Amount also tracked in CX-…" naming the other.
+- Solar + Battery pipelines cover both products: both Ref IDs follow that deal. The amount goes on
+  the Solar Ref ID only; the Battery one has no amount and the remark "Amount tracked in CX-…".
+  (A deal shared without Solar: the first Ref ID received gets the amount.)
 - `CONTACTED` comes from the HubSpot Lead, so every Ref ID of a submission gets it.
 - A disqualified HubSpot Lead marks lost only the Ref IDs that have no deal yet.
 
@@ -123,7 +129,7 @@ move a lead back.
 - **Changed amount, date or reason** on the latest stage: that signal is sent again, timed when the
   change was noticed, with the remark "Amount has been changed since the last update." (naming the
   fields). Changes to earlier stages are not sent.
-- **An earlier stage dated after the current one** (e.g. a proposal date entered after the sale) is
+- **An earlier stage found late** (behind a stage already sent, or dated after the current one) is
   not sent.
 - **Lost, then revived:** the furthest stage reached is sent again with the remark "Reopened after
   being lost."
@@ -168,3 +174,6 @@ When a signal fails, fix the cause (usually on Creditex's side or in `CREDITEX_S
 press **Resend failed signals** on the lead page (needs the operate permission). The failed signals
 are sent again with their original body and time. Each resend is recorded in the lead's activity
 and the audit log.
+
+When Creditex missed or ignored an update, press **Resend current status**: the lead's current
+stage is built again from HubSpot and sent now. It is recorded the same way.

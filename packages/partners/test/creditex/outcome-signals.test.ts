@@ -281,7 +281,7 @@ describe("Creditex signals from the outcome sync", () => {
     expect(queued.sort()).toEqual([heat.id, ac.id].sort());
   });
 
-  it("gives both Ref IDs of a shared Solar + Battery deal the amount, naming each other", async () => {
+  it("puts a shared Solar + Battery deal's amount on Solar only; Battery names it", async () => {
     const fake = withPipelines(new FakeHubSpotCrm());
     const solar = await insertLead(
       creditexId,
@@ -309,16 +309,13 @@ describe("Creditex signals from the outcome sync", () => {
       (await signals(id)).find((x) => x.payload.signal === "PROPOSAL_SENT");
     const s = await proposalOf(solar.id);
     const b = await proposalOf(battery.id);
-    expect(s!.payload).toMatchObject({
-      signal: "PROPOSAL_SENT",
-      amount: 21000,
-      remarks: `Amount also tracked in ${battery.ref}.`,
-    });
+    expect(s!.payload).toEqual(expect.objectContaining({ signal: "PROPOSAL_SENT", amount: 21000 }));
+    expect(s!.payload).not.toHaveProperty("remarks");
     expect(b!.payload).toMatchObject({
       signal: "PROPOSAL_SENT",
-      amount: 21000,
-      remarks: `Amount also tracked in ${solar.ref}.`,
+      remarks: `Amount tracked in ${solar.ref}.`,
     });
+    expect(b!.payload).not.toHaveProperty("amount");
   });
 
   it("loses only the Ref IDs without a deal when the CRM lead is disqualified", async () => {
@@ -408,16 +405,17 @@ describe("Creditex signals from the outcome sync", () => {
 
     const proposalOf = async (id: string) =>
       (await signals(id)).find((x) => x.payload.signal === "PROPOSAL_SENT")!;
+    // No Solar Ref ID: the amount goes on the first one received.
     expect((await proposalOf(heat.id)).payload).toMatchObject({
       signal: "PROPOSAL_SENT",
       amount: 5000,
-      remarks: `Amount also tracked in ${ac.ref}.`,
     });
+    expect((await proposalOf(heat.id)).payload).not.toHaveProperty("remarks");
     expect((await proposalOf(ac.id)).payload).toMatchObject({
       signal: "PROPOSAL_SENT",
-      amount: 5000,
-      remarks: `Amount also tracked in ${heat.ref}.`,
+      remarks: `Amount tracked in ${heat.ref}.`,
     });
+    expect((await proposalOf(ac.id)).payload).not.toHaveProperty("amount");
   });
 
   it("sends CLOSED_LOST with the time the deal entered its lost stage", async () => {

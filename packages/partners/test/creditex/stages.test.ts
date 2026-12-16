@@ -298,13 +298,41 @@ describe("dueSignals", () => {
     expect(codes(dueSignals([proposal, won], sent, NOW, TZ))).toEqual(["CLOSED_WON"]);
   });
 
-  it("sends a milestone found late, marked older than the last one sent", () => {
+  it("does not send a stage found late behind one already sent (it would move the stage back)", () => {
     const sent = [
       accepted,
       queued("CLOSED_WON", "2026-12-08T00:00:00Z", { amount: 9500, eventDate: "2026-12-08" }),
     ];
-    const [d] = dueSignals([proposal, won], sent, NOW, TZ);
-    expect(d).toMatchObject({ signal: "PROPOSAL_SENT", kind: "new", older: true });
+    expect(dueSignals([contacted, proposal, won], sent, NOW, TZ)).toEqual([]);
+  });
+
+  it("after a loss, sends only stages that came after it", () => {
+    const sent = [accepted, queued("CLOSED_LOST", "2026-12-05T00:00:00Z", { reason: "Price" })];
+    const lost: Milestone = {
+      signal: "CLOSED_LOST",
+      at: at("2026-12-05T00:00:00Z"),
+      partnerStatus: "Lost",
+      reason: "Price",
+    };
+    expect(dueSignals([contacted, lost], sent, NOW, TZ)).toEqual([]);
+  });
+
+  it("sends the current stage again on request, now", () => {
+    const sent = [
+      accepted,
+      queued("CLOSED_WON", "2026-12-08T00:00:00Z", { amount: 9500, eventDate: "2026-12-08" }),
+    ];
+    expect(dueSignals([proposal, won], sent, NOW, TZ, true)).toEqual([
+      expect.objectContaining({ signal: "CLOSED_WON", kind: "resent", at: NOW, amount: 9500 }),
+    ]);
+  });
+
+  it("does not count a missing amount or date as a change", () => {
+    const sent = [
+      accepted,
+      queued("CLOSED_WON", "2026-12-08T00:00:00Z", { amount: 9500, eventDate: "2026-12-08" }),
+    ];
+    expect(dueSignals([{ ...won, amount: null, eventDate: null }], sent, NOW, TZ)).toEqual([]);
   });
 
   it("after installation, only sends changes to the installation", () => {
@@ -425,7 +453,7 @@ describe("a proposal and a sale on the same day", () => {
     ]);
   });
 
-  it("sends a proposal missed before the sale went out, marked older", () => {
+  it("does not send a proposal missed before the sale went out", () => {
     const due = dueSignals(
       creditexMilestones(sameDay, NOW),
       [
@@ -435,7 +463,7 @@ describe("a proposal and a sale on the same day", () => {
       NOW,
       TZ,
     );
-    expect(due).toEqual([expect.objectContaining({ signal: "PROPOSAL_SENT", older: true })]);
+    expect(due).toEqual([]);
   });
 });
 
@@ -519,5 +547,28 @@ describe("contacted and a proposal on the same day", () => {
       ["CONTACTED", at("2026-12-03T13:00:00Z")],
       ["PROPOSAL_SENT", at("2026-12-03T13:00:00Z")],
     ]);
+  });
+});
+
+describe("contacted stage name", () => {
+  it("never sends a calling stage (voicemail) as the stage name", () => {
+    const ms = creditexMilestones(
+      outcome({
+        leadStage: "Connected/Voicemail",
+        deal: deal({ proposalSentAt: at("2026-12-03T13:00:00Z") }),
+      }),
+      NOW,
+      TZ,
+    );
+    expect(ms.find((m) => m.signal === "CONTACTED")?.partnerStatus).toBe("Contacted");
+  });
+
+  it("sends the Lead stage once the customer was spoken to", () => {
+    const ms = creditexMilestones(
+      outcome({ leadStage: "Qualified [Create Deal]", contactedAt: at("2026-12-03T23:00:00Z") }),
+      NOW,
+      TZ,
+    );
+    expect(ms.find((m) => m.signal === "CONTACTED")?.partnerStatus).toBe("Qualified [Create Deal]");
   });
 });

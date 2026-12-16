@@ -4,7 +4,8 @@
  *
  * Each Ref ID follows the deal for its own product (see dealForProduct).
  *
- * Milestones (each with the time the stage changed, never the time we noticed):
+ * Milestones (each with the time the stage changed, never the time we noticed; the partner gets
+ * the time each signal is sent, see signal-sender.ts, and this time only orders them):
  *   CONTACTED               the CRM lead first reached a stage where the team spoke to the
  *                           customer (Requested Call Back, Qualified, Disqualified), else the
  *                           Ref ID's deal reached a proposal or a sale
@@ -15,8 +16,8 @@
  *   CLOSED_LOST             the deal fell through, or (no deal) the CRM lead was disqualified
  *
  * Sending rules (the partner keeps the stage of the newest signal it received):
- *   - every milestone not sent yet, oldest first, unless it is behind the lead's current stage and
- *     dated after it (sending it would move the partner's stage back);
+ *   - every milestone not sent yet, oldest first, unless it would move the partner's stage back:
+ *     it is behind a stage already sent, or behind the lead's current stage and dated after it;
  *   - the latest stage sent, with a changed amount, date or reason: sent again, timed when the
  *     change was noticed (an earlier stage's change is not sent: it would move the stage back);
  *   - the lead's current stage entered again later (lost, revived, lost again): sent again with the
@@ -77,13 +78,16 @@ export interface QueuedSignal {
 
 /** A signal to queue now. */
 export interface DueSignal extends Milestone {
-  kind: "new" | "update" | "reentered" | "reopened";
+  /** resent: the current stage sent again on request (staff). */
+  kind: "new" | "update" | "reentered" | "reopened" | "resent";
   /** For an update: what changed ("amount", "date won", "installation date", "reason"). */
   changed?: string[];
   /** Older than the latest signal already queued: the partner may ignore it. */
   older: boolean;
 }
 
+/** CRM lead stages of calling, before the customer was spoken to. */
+const CALLING = /\battempt|voicemail|^\s*new\b/i;
 /** CRM lead stages where the customer did not go ahead. */
 const LEAD_LOST = /disqualif|unqualif|\blost\b/i;
 /** What event_date means for each signal that has one. */
@@ -126,7 +130,8 @@ export function creditexMilestones(
     out.push({
       signal: "CONTACTED",
       at: reached,
-      partnerStatus: o.leadStage ?? "Contacted",
+      // The Lead stage when it shows the customer was spoken to (never a calling stage).
+      partnerStatus: o.leadStage && !CALLING.test(o.leadStage) ? o.leadStage : "Contacted",
     });
   }
   if (!d) {
@@ -233,6 +238,8 @@ export function dueSignals(
   queued: QueuedSignal[],
   now: Date,
   timeZone: string,
+  /** Staff asked to send the current stage again: it is sent now, when nothing else is due. */
+  resendCurrent = false,
 ): DueSignal[] {
   const byTime = [...queued].sort((a, b) => a.at.getTime() - b.at.getTime());
   const latest = byTime.at(-1);
@@ -258,6 +265,15 @@ export function dueSignals(
   // An earlier stage dated after the current one (e.g. a proposal date set after the sale).
   const behind = (m: Milestone) =>
     !!current && m.signal !== current.signal && m.at.getTime() > current.at.getTime();
+  // Behind a stage already sent: sent now, it would move the partner's stage back (a stage found
+  // late, e.g. Contacted after the proposal was sent). After a loss, only what came after it.
+  const passed = (m: Milestone) =>
+    !!sentStage &&
+    (sentStage.signal === "CLOSED_LOST"
+      ? m.signal !== "CLOSED_LOST" && m.at.getTime() <= sentStage.at.getTime()
+      : !!RANK[sentStage.signal] &&
+        (RANK[m.signal] ?? 0) < RANK[sentStage.signal]! &&
+        m.signal !== "CLOSED_LOST");
 
   const installed = byTime.some((q) => q.signal === "INSTALLATION_COMPLETED");
   const due: DueSignal[] = [];
@@ -267,7 +283,7 @@ export function dueSignals(
     const last = lastOf(m.signal);
     const older = !!latest && m.at.getTime() < latest.at.getTime();
     if (!last) {
-      if (!behind(m)) due.push({ ...m, kind: "new", older });
+      if (!behind(m) && !passed(m)) due.push({ ...m, kind: "new", older });
       continue;
     }
     // Entered again: the current stage, queued before another one, now with a newer time.
@@ -277,9 +293,10 @@ export function dueSignals(
       due.push({ ...m, kind: "reentered", older: false });
       continue;
     }
+    // No amount or date now is not a change (the partner keeps the one it has).
     const changed = [
-      amount(m.amount) !== last.amount ? "amount" : null,
-      day(m.eventDate) !== last.eventDate ? EVENT_DATE_NAME[m.signal] : null,
+      amount(m.amount) != null && amount(m.amount) !== last.amount ? "amount" : null,
+      m.eventDate && day(m.eventDate) !== last.eventDate ? EVENT_DATE_NAME[m.signal] : null,
       (m.reason?.trim() || null) !== last.reason ? "reason" : null,
     ].filter((f): f is string => !!f);
     if (changed.length) updates.push({ m, changed });
@@ -302,6 +319,8 @@ export function dueSignals(
       .sort((a, b) => RANK[b.signal]! - RANK[a.signal]!)[0];
     if (furthest) due.push({ ...furthest, at: now, kind: "reopened", older: false });
   }
+  if (resendCurrent && !due.length && current && lastOf(current.signal))
+    due.push({ ...current, at: now, kind: "resent", older: false });
   return due.sort((a, b) => a.at.getTime() - b.at.getTime() || order(a.signal) - order(b.signal));
 }
 

@@ -5,7 +5,8 @@
  * Leads of one submission share one CRM lead, but each product gets its own deal: each Ref ID
  * follows the deal for its product, with that deal's amount. Contacted is shared. When a deal
  * covers several Ref IDs (Solar + Battery share one; a deal whose pipeline names no product
- * stands in for all), each of them gets the full amount and names the others in a remark.
+ * stands in for all), the amount goes on one of them only (Solar's, else the first received), so
+ * the partner does not count it twice; the others name that Ref ID in a remark.
  */
 
 import { sql, type Kysely } from "kysely";
@@ -32,7 +33,7 @@ export interface CreditexSignalDeps {
   queuePartnerSignals?: (leadId: string) => Promise<unknown>;
 }
 
-/** Signals with an amount: a shared deal's amount is named as also tracked elsewhere. */
+/** Signals with an amount: a shared deal's amount goes on one Ref ID only. */
 const WITH_AMOUNT = new Set(["PROPOSAL_SENT", "CLOSED_WON", "INSTALLATION_COMPLETED"]);
 
 /** The id of the Creditex lead source, if there is one. */
@@ -53,6 +54,8 @@ export async function raiseCreditexSignals(
   deps: CreditexSignalDeps,
   leadIds: string[],
   now: Date,
+  /** Staff asked to send each lead's current stage again (when nothing else is due). */
+  opts: { resendCurrent?: boolean } = {},
 ): Promise<number> {
   const { db, config, log } = deps;
   if (!leadIds.length) return 0;
@@ -99,18 +102,21 @@ export async function raiseCreditexSignals(
     if (!lead.refId) continue;
     const deals = dealsOf(lead, dealRows);
     const deal = dealForProduct(lead.product, deals);
-    // Other Ref IDs of the submission that follow the same deal.
-    const sharedWith = deal
-      ? siblings
-          .filter(
-            (x) =>
-              x.groupKey === lead.groupKey &&
-              x.crmLeadId === lead.crmLeadId &&
-              x.refId !== lead.refId &&
-              dealForProduct(x.product, deals)?.dealId === deal.dealId,
-          )
-          .map((x) => x.refId)
+    // The Ref IDs of the submission that follow the same deal (this one included), and the one
+    // that carries the amount: Solar's, else the first received.
+    const sharing = deal
+      ? siblings.filter(
+          (x) =>
+            x.groupKey === lead.groupKey &&
+            x.crmLeadId === lead.crmLeadId &&
+            (x.refId === lead.refId || dealForProduct(x.product, deals)?.dealId === deal.dealId),
+        )
       : [];
+    const amountOn =
+      sharing.length > 1
+        ? (sharing.find((x) => /solar/i.test(x.product ?? "")) ?? sharing[0])!.refId
+        : null;
+    const carriesAmount = !amountOn || amountOn === lead.refId;
 
     const milestones = creditexMilestones(
       {
@@ -118,7 +124,7 @@ export async function raiseCreditexSignals(
         leadStageChangedAt: lead.lead_stage_changed_at,
         disqualificationReason: lead.disqualification_reason,
         contactedAt: lead.contacted_at,
-        deal,
+        deal: deal && !carriesAmount ? { ...deal, quoteValue: null, saleValue: null } : deal,
       },
       now,
       config.REPORT_TIMEZONE,
@@ -126,7 +132,7 @@ export async function raiseCreditexSignals(
     const queued: QueuedSignal[] = queuedRows
       .filter((q) => q.lead_id === lead.id)
       .map((q) => ({ signal: q.signal, at: q.signal_time, ...readSignalBody(q.payload) }));
-    const due = dueSignals(milestones, queued, now, config.REPORT_TIMEZONE);
+    const due = dueSignals(milestones, queued, now, config.REPORT_TIMEZONE, opts.resendCurrent);
     if (!due.length) continue;
 
     const refId = lead.refId;
@@ -138,7 +144,7 @@ export async function raiseCreditexSignals(
         signal: d.signal,
         signalTime: d.at,
         payload: creditexSignalBody(
-          { ...d, refId, remarks: remarksFor(d, sharedWith) },
+          { ...d, refId, remarks: remarksFor(d, carriesAmount ? null : amountOn) },
           config.REPORT_TIMEZONE,
         ),
       })),
@@ -166,12 +172,11 @@ export async function raiseCreditexSignals(
   return raised;
 }
 
-function remarksFor(d: DueSignal, sharedWith: string[]): string | null {
+function remarksFor(d: DueSignal, amountOn: string | null): string | null {
   const parts: string[] = [];
   if (d.kind === "update" && d.changed?.length) parts.push(changedRemark(d.changed));
   if (d.kind === "reopened") parts.push("Reopened after being lost.");
-  if (sharedWith.length && d.amount != null && WITH_AMOUNT.has(d.signal))
-    parts.push(`Amount also tracked in ${sharedWith.join(", ")}.`);
+  if (amountOn && WITH_AMOUNT.has(d.signal)) parts.push(`Amount tracked in ${amountOn}.`);
   return parts.length ? parts.join(" ") : null;
 }
 

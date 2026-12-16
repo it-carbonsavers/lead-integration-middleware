@@ -41,6 +41,7 @@ const ACTION_LABEL: Record<string, string> = {
   "performance.export": "Exported lead performance",
   "lead.retry_requested": "Retried a delivery",
   "lead.signal_resend_requested": "Resent failed signals to Creditex",
+  "lead.signal_current_resent": "Resent the current status to Creditex",
   "lead.anonymised": "Anonymised a lead",
   "submission.search": "Searched submissions",
   "submission.payloads_purged": "Cleared old submission data",

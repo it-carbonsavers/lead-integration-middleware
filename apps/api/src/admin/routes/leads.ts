@@ -8,6 +8,7 @@
  *   POST /leads/:ref/reveal    full personal data (permission leads.pii_reveal, audited)
  *   POST /leads/:ref/retry     re-queue failed / dead_letter lead (permission leads.operate, audited)
  *   POST /leads/:ref/signals/resend  send failed partner signals again (leads.operate, audited)
+ *   POST /leads/:ref/signals/resend-current  send the current status again (leads.operate, audited)
  *   GET  /submissions          inbound submissions incl. rejected ones
  */
 
@@ -18,7 +19,12 @@ import { z } from "zod";
 import { decrypt, problems } from "@lim/core";
 import { PARTNER_SIGNAL_CODES } from "@lim/partners";
 import { decryptLeadPii, writeAudit } from "@lim/db";
-import { requeueLead, resendFailedSignals, LeadOpError } from "../../services/lead-ops.js";
+import {
+  requeueLead,
+  resendCurrentSignal,
+  resendFailedSignals,
+  LeadOpError,
+} from "../../services/lead-ops.js";
 import { submitLead } from "../../services/submit-lead.js";
 import { requirePermission, actorOf, type AdminContext } from "../auth.js";
 import {
@@ -606,6 +612,26 @@ export async function adminLeadRoutes(app: FastifyInstance, opts: AdminRouteOpti
       try {
         const resent = await resendFailedSignals(db, boss, req.params.ref, actorOf(req));
         return { ok: true, resent };
+      } catch (e) {
+        if (e instanceof LeadOpError) throw problems.conflict(e.message);
+        throw e;
+      }
+    },
+  );
+
+  r.post(
+    "/leads/:ref/signals/resend-current",
+    { preHandler: requirePermission("leads.operate"), schema: { params: refParam } },
+    async (req) => {
+      await loadLead(req.params.ref, req.admin!);
+      if (isProviderUser(req.admin!)) throw problems.notFound();
+      try {
+        const queued = await resendCurrentSignal(
+          { db, boss, config, log: req.log },
+          req.params.ref,
+          actorOf(req),
+        );
+        return { ok: true, queued };
       } catch (e) {
         if (e instanceof LeadOpError) throw problems.conflict(e.message);
         throw e;

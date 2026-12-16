@@ -104,6 +104,27 @@ describe("creditexSignalBody", () => {
   });
 });
 
+describe("plain text", () => {
+  it("drops emojis from stage names, reasons and remarks", () => {
+    const b = creditexSignalBody(
+      {
+        refId: "CX-1",
+        signal: "CLOSED_LOST",
+        at: new Date("2026-12-01T00:00:00Z"),
+        partnerStatus: "Installation Completed 👷🏽‍♂️✅",
+        reason: "Lost Customer❌❌",
+        remarks: "COMPLETED SALE ✅✅ ",
+      },
+      "Australia/Sydney",
+    );
+    expect([b.partner_status, b.reason, b.remarks]).toEqual([
+      "Installation Completed",
+      "Lost Customer",
+      "COMPLETED SALE",
+    ]);
+  });
+});
+
 describe("readSignalBody", () => {
   it("reads the current body, with empty fields as none", () => {
     expect(readSignalBody({ amount: "12500.00", event_date: "2026-12-08", reason: "" })).toEqual({

@@ -5,6 +5,9 @@
 import { sql, type Kysely } from "kysely";
 import { writeAudit, type Actor, type Database } from "@lim/db";
 import { enqueueDelivery, enqueuePartnerSignals, type PgBoss } from "@lim/jobs";
+import type { Env } from "@lim/config";
+import { raiseCreditexSignals } from "@lim/partners";
+import type { Logger } from "pino";
 
 export class LeadOpError extends Error {}
 
@@ -114,4 +117,52 @@ export async function resendFailedSignals(
     await enqueuePartnerSignals(boss, lead.id, trx);
     return reset.length;
   });
+}
+
+/**
+ * Sends a Creditex lead's current status again (its current stage, built from what HubSpot says
+ * now), for when the partner missed or ignored it. Audited. Returns how many signals were queued.
+ */
+export async function resendCurrentSignal(
+  deps: { db: Kysely<Database>; boss: PgBoss; config: Env; log: Pick<Logger, "info" | "warn"> },
+  leadRef: string,
+  actor: Actor,
+): Promise<number> {
+  const { db, boss, config, log } = deps;
+  const lead = await db
+    .selectFrom("leads")
+    .select(["id", "organisation_id"])
+    .where("lead_ref", "=", leadRef)
+    .executeTakeFirst();
+  if (!lead) throw new LeadOpError("lead not found");
+  const queued = await raiseCreditexSignals(
+    { db, config, log, queuePartnerSignals: (id) => enqueuePartnerSignals(boss, id) },
+    [lead.id],
+    new Date(),
+    { resendCurrent: true },
+  );
+  if (!queued) throw new LeadOpError("this lead has no status sent to Creditex to send again");
+  await db
+    .insertInto("lead_events")
+    .values({
+      lead_id: lead.id,
+      type: "signal_current_resent",
+      actor_type: actor.type === "admin" ? "admin" : "system",
+      actor_id: actor.id ?? null,
+      detail: JSON.stringify({ by: actor.label ?? null }),
+    })
+    .execute();
+  await writeAudit(db, {
+    actorType: actor.type,
+    actorId: actor.id ?? null,
+    actorLabel: actor.label ?? null,
+    organisationId: lead.organisation_id,
+    action: "lead.signal_current_resent",
+    requestId: actor.requestId ?? null,
+    ip: actor.ip ?? null,
+    targetType: "lead",
+    targetId: leadRef,
+    detail: { queued },
+  });
+  return queued;
 }
