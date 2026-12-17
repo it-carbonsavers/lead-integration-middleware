@@ -629,6 +629,11 @@ const FELL_THROUGH = /cancel|\blost\b|not qualify|disqualif/i;
 /** The stage where the installation is done ("Installation Completed", "Job Complete"). */
 const INSTALLED_STAGE = /install\w*\s+complete|job\s+complete/i;
 /**
+ * In a pipeline with no such stage (e.g. "VIC - Solar + Battery Installations"), the job is
+ * installed from "Payment Pending" onwards, as confirmed by Carbon Savers.
+ */
+const PAID_STAGE = /payment\s+pending/i;
+/**
  * Deal properties holding the installation date: the general one, then the hot water (heat pump)
  * and HVAC (air conditioning) ones. They are filled in when the job is booked, so they only give
  * the date once the deal has reached an installed stage.
@@ -676,9 +681,14 @@ export function spokenAt(
     : null;
 }
 
-/** The pipeline's installation-completed stage and every stage after it, cancelled ones aside. */
+/**
+ * The pipeline's installation-completed stage and every stage after it, cancelled ones aside.
+ * Without that stage, Payment Pending and every stage after it.
+ */
 function installedStages(pipeline: Pipeline): Pipeline["stages"] {
-  const from = pipeline.stages.findIndex((s) => INSTALLED_STAGE.test(s.label));
+  const completed = pipeline.stages.findIndex((s) => INSTALLED_STAGE.test(s.label));
+  const from =
+    completed >= 0 ? completed : pipeline.stages.findIndex((s) => PAID_STAGE.test(s.label));
   return from < 0 ? [] : pipeline.stages.slice(from).filter((s) => !FELL_THROUGH.test(s.label));
 }
 
