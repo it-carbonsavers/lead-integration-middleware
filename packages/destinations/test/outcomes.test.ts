@@ -549,6 +549,53 @@ describe("deal dates", () => {
         .proposalSentAt,
     ).toBeNull();
   });
+
+  it("without an Installation Completed stage, counts Payment Pending onwards as installed", () => {
+    const solar = {
+      id: "p-sb",
+      label: "VIC - Solar + Battery Installations",
+      stages: [
+        { id: "b-review", label: "New Deal Review" },
+        { id: "b-lost", label: "Customer Lost" },
+        { id: "b-sched", label: "Installation Scheduled" },
+        { id: "b-incomplete", label: "Incomplete Installation" },
+        { id: "b-pending", label: "Payment Pending" },
+        { id: "b-paid", label: "Payment Recieved" },
+        { id: "b-handover", label: "Job Handover" },
+      ],
+    };
+    const heatPump = {
+      id: "p-hp",
+      label: "VIC Heat Pumps - Installations",
+      stages: [
+        { id: "h-pending", label: "Payment Pending" },
+        { id: "h-done", label: "Installation Completed 👷✅" },
+      ],
+    };
+    const at = (pipeline: string, dealstage: string, extra: Record<string, string> = {}) =>
+      toDealOutcome(
+        { id: "d1", properties: { pipeline, dealstage, ...extra } } as never,
+        [solar, heatPump],
+        [solar, heatPump],
+        now,
+        "Australia/Sydney",
+      );
+
+    for (const stage of ["b-review", "b-sched", "b-incomplete"])
+      expect(at("p-sb", stage).installedAt).toBeNull();
+    for (const stage of ["b-pending", "b-paid", "b-handover"])
+      expect(at("p-sb", stage).installedAt).not.toBeNull();
+    const paid = at("p-sb", "b-paid", {
+      "hs_v2_date_entered_b-pending": "2026-12-18T03:00:00.000Z",
+    });
+    expect(paid.installedAt?.toISOString()).toBe("2026-12-18T03:00:00.000Z");
+    expect(
+      at("p-sb", "b-pending", { installation_date: "2026-12-17" }).installedAt?.toISOString(),
+    ).toBe("2026-12-16T13:00:00.000Z");
+    // A pipeline with an Installation Completed stage still waits for it.
+    expect(at("p-hp", "h-pending").installedAt).toBeNull();
+    expect(at("p-hp", "h-done").installedAt).not.toBeNull();
+  });
 });
 
 describe("when the team first spoke to the customer", () => {
