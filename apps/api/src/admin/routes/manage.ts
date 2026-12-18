@@ -13,7 +13,14 @@ import { isIP } from "node:net";
 import { sql } from "kysely";
 import { z } from "zod";
 import { apiKeyEnvTag } from "@lim/config";
-import { problems, ROLES } from "@lim/core";
+import {
+  FEATURE_KEYS,
+  FEATURES,
+  problems,
+  resolveFeatures,
+  ROLES,
+  type FeatureKey,
+} from "@lim/core";
 import {
   createPlatform,
   issueApiCredential,
@@ -78,6 +85,7 @@ export async function adminManageRoutes(app: FastifyInstance, opts: AdminRouteOp
         "d.name as destination_override",
         "p.destination_id",
         "p.hubspot_lead_company",
+        "p.features",
         sql<number>`(SELECT count(*)::int FROM leads l WHERE l.platform_id = p.id AND l.origin = 'hubspot_import')`.as(
           "imported_count",
         ),
@@ -117,7 +125,13 @@ export async function adminManageRoutes(app: FastifyInstance, opts: AdminRouteOp
       ])
       .orderBy("p.code")
       .execute();
-    return { items: rows, default_rate_limit: config.RATE_LIMIT_PLATFORM_DEFAULT_PER_MIN };
+    return {
+      // Each source's features, every one on unless switched off.
+      items: rows.map((row) => ({ ...row, features: resolveFeatures(row.features) })),
+      default_rate_limit: config.RATE_LIMIT_PLATFORM_DEFAULT_PER_MIN,
+      // The features that can be switched, for the settings screen.
+      feature_list: FEATURES,
+    };
   });
 
   /** The organisation a new source belongs to: as given, else the admin's own, else the only one. */
@@ -190,6 +204,10 @@ export async function adminManageRoutes(app: FastifyInstance, opts: AdminRouteOp
           destination_id: z.uuid().nullable().optional(),
           /** Import existing HubSpot leads whose Lead Company equals this (null/"" = off). */
           hubspot_lead_company: z.string().trim().max(200).nullable().optional(),
+          /** Features to switch on or off for this source's portal users; others are kept. */
+          features: z
+            .partialRecord(z.enum(FEATURE_KEYS as [FeatureKey, ...FeatureKey[]]), z.boolean())
+            .optional(),
         }),
       },
     },
@@ -249,6 +267,33 @@ export async function adminManageRoutes(app: FastifyInstance, opts: AdminRouteOp
             requestId: req.id,
             ip: req.ip,
             detail: { hubspot_lead_company: value },
+          });
+        }
+      }
+      if (b.features !== undefined) {
+        const before = resolveFeatures(p.features);
+        const after = { ...before, ...b.features };
+        const changed = FEATURE_KEYS.filter((k) => before[k] !== after[k]);
+        if (changed.length) {
+          // Only switched-off features are stored, so a feature added later starts on.
+          const off = Object.fromEntries(
+            FEATURE_KEYS.filter((k) => !after[k]).map((k) => [k, false]),
+          );
+          await db
+            .updateTable("platforms")
+            .set({ features: JSON.stringify(off), updated_at: new Date() })
+            .where("id", "=", p.id)
+            .execute();
+          await writeAudit(db, {
+            actorType: "admin",
+            actorId: req.admin!.id,
+            actorLabel: req.admin!.email,
+            action: "platform.updated",
+            targetType: "platform",
+            targetId: p.id,
+            requestId: req.id,
+            ip: req.ip,
+            detail: { features: Object.fromEntries(changed.map((k) => [k, after[k]])) },
           });
         }
       }

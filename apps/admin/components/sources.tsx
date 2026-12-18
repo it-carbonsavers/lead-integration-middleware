@@ -25,6 +25,16 @@ export interface Source {
   destination_override: string | null;
   hubspot_lead_company: string | null;
   imported_count: number;
+  /** Features for this source's portal users: true = shown. */
+  features: Record<string, boolean>;
+}
+
+/** A feature that can be switched on or off per source (from the API's feature_list). */
+export interface FeatureInfo {
+  key: string;
+  group: string;
+  label: string;
+  description: string;
 }
 
 export function RecordingHealth({

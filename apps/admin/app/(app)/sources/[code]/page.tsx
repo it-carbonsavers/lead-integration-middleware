@@ -6,7 +6,7 @@ import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { KeyRound, Plus, UserPlus, Users } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
 import { can, useMe } from "@/lib/me";
-import { RecordingHealth, type Source } from "@/components/sources";
+import { RecordingHealth, type FeatureInfo, type Source } from "@/components/sources";
 import { SourceRecordings } from "@/components/source-recordings";
 import { ProviderApiDetails } from "@/components/api-details";
 import {
@@ -667,6 +667,88 @@ function HubSpotImportCard({ s, onChanged }: { s: Source; onChanged: () => Promi
   );
 }
 
+/**
+ * What this source's partner portal users see. Each switch saves straight away and applies on
+ * their next page load; staff always see everything.
+ */
+function FeaturesTab({
+  s,
+  features,
+  onChanged,
+}: {
+  s: Source;
+  features: FeatureInfo[];
+  onChanged: () => Promise<void>;
+}) {
+  const me = useMe();
+  const editable = can(me, "platforms.manage");
+  const [state, setState] = useState<Record<string, boolean>>(s.features);
+  const [saving, setSaving] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const toggle = async (key: string) => {
+    const on = !(state[key] ?? true);
+    setSaving(key);
+    setError(null);
+    setState((x) => ({ ...x, [key]: on }));
+    try {
+      await api.patch(`/platforms/${s.code}`, { features: { [key]: on } });
+      await onChanged();
+    } catch (e) {
+      setState((x) => ({ ...x, [key]: !on }));
+      setError(e);
+    } finally {
+      setSaving(null);
+    }
+  };
+  const groups = [...new Set(features.map((f) => f.group))];
+  const off = features.filter((f) => state[f.key] === false).length;
+  return (
+    <>
+      <Notice tone="info">
+        These switches decide what {s.display_name}&apos;s partner portal logins can see and do. A
+        switched-off feature is hidden from their pages, exports and the API. Staff always see
+        everything. Other sources are not affected.{" "}
+        {off === 0 ? "Everything is on." : `${off} switched off.`}
+      </Notice>
+      <ErrorBanner error={error} />
+      <div className="mt-4 grid gap-6">
+        {groups.map((g) => (
+          <Card key={g} title={g} padded={false}>
+            <ul className="divide-y divide-slate-100">
+              {features
+                .filter((f) => f.group === g)
+                .map((f) => {
+                  const on = state[f.key] ?? true;
+                  return (
+                    <li key={f.key} className="flex items-center justify-between gap-6 px-5 py-4">
+                      <div>
+                        <div className="font-medium text-slate-900">{f.label}</div>
+                        <div className="text-sm text-slate-500">{f.description}</div>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={on}
+                        aria-label={f.label}
+                        disabled={!editable || saving !== null}
+                        onClick={() => toggle(f.key)}
+                        className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors disabled:opacity-60 ${on ? "bg-emerald-600" : "bg-slate-300"}`}
+                      >
+                        <span
+                          className={`inline-block h-5 w-5 rounded-full bg-white shadow transition-transform ${on ? "translate-x-5" : "translate-x-0.5"}`}
+                        />
+                      </button>
+                    </li>
+                  );
+                })}
+            </ul>
+          </Card>
+        ))}
+      </div>
+    </>
+  );
+}
+
 function SettingsTab({ s, onChanged }: { s: Source; onChanged: () => Promise<void> }) {
   const me = useMe();
   const dests = useLoad(
@@ -805,7 +887,10 @@ function View() {
   const params = useSearchParams();
   const tab = params.get("tab") ?? "overview";
   const { data, error, loading, reload } = useLoad(
-    () => api.get<{ items: Source[]; default_rate_limit: number }>("/platforms"),
+    () =>
+      api.get<{ items: Source[]; default_rate_limit: number; feature_list: FeatureInfo[] }>(
+        "/platforms",
+      ),
     [],
   );
   const s = data?.items.find((x) => x.code === code);
@@ -837,6 +922,7 @@ function View() {
           { key: "api", label: "API access", href: href("api") },
           { key: "recordings", label: "Consent recordings", href: href("recordings") },
           { key: "logins", label: "Partner logins", href: href("logins"), count: s.portal_users },
+          { key: "features", label: "Features", href: href("features") },
           { key: "settings", label: "Settings", href: href("settings") },
         ]}
       />
@@ -846,6 +932,9 @@ function View() {
       )}
       {tab === "recordings" && <SourceRecordings code={s.code} />}
       {tab === "logins" && <LoginsTab code={s.code} onChanged={reload} />}
+      {tab === "features" && (
+        <FeaturesTab s={s} features={data?.feature_list ?? []} onChanged={reload} />
+      )}
       {tab === "settings" && <SettingsTab s={s} onChanged={reload} />}
     </>
   );

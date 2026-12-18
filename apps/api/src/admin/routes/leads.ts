@@ -28,7 +28,7 @@ import {
   LeadOpError,
 } from "../../services/lead-ops.js";
 import { submitLead } from "../../services/submit-lead.js";
-import { requirePermission, actorOf, type AdminContext } from "../auth.js";
+import { requireFeature, requirePermission, actorOf, type AdminContext } from "../auth.js";
 import {
   applyLeadFilters,
   baseLeadQuery,
@@ -149,7 +149,7 @@ export async function adminLeadRoutes(app: FastifyInstance, opts: AdminRouteOpti
   r.post(
     "/leads",
     {
-      preHandler: requirePermission("leads.create"),
+      preHandler: [requirePermission("leads.create"), requireFeature("lead_form")],
       schema: {
         body: z.strictObject({
           /** Source code. Staff choose it; a lead source user may omit it (their own is used). */
@@ -223,7 +223,10 @@ export async function adminLeadRoutes(app: FastifyInstance, opts: AdminRouteOpti
 
   r.get(
     "/leads/export.csv",
-    { preHandler: requirePermission("leads.export"), schema: { querystring: leadFilterSchema } },
+    {
+      preHandler: [requirePermission("leads.export"), requireFeature("lead_export")],
+      schema: { querystring: leadFilterSchema },
+    },
     async (req, reply) => {
       const MAX = 10_000;
       const rows = await listColumns(
@@ -666,7 +669,7 @@ export async function adminLeadRoutes(app: FastifyInstance, opts: AdminRouteOpti
   r.get(
     "/submissions",
     {
-      preHandler: requirePermission("leads.read"),
+      preHandler: [requirePermission("leads.read"), requireFeature("submission_log")],
       schema: {
         querystring: z.object({
           outcome: z.enum(["accepted", "duplicate", "rejected"]).optional(),

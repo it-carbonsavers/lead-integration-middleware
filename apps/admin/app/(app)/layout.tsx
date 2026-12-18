@@ -18,7 +18,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { api, type Me } from "@/lib/api";
-import { canSeeSettings, isProvider, isStaff, MeContext, ROLE_LABEL } from "@/lib/me";
+import { canSeeSettings, hasFeature, isProvider, isStaff, MeContext, ROLE_LABEL } from "@/lib/me";
 import { cx, Skeleton } from "@/components/ui";
 import { cacheMe, clearCachedMe, readCachedMe } from "@/lib/session-cache";
 import { BrandLabel, Logo } from "@/components/brand";
@@ -60,13 +60,13 @@ const NAV: NavItem[] = [
     href: "/reports",
     label: "Reports",
     icon: BarChart3,
-    show: (m) => m.permissions.includes("reports.read"),
+    show: (m) => m.permissions.includes("reports.read") && hasFeature(m, "reports"),
   },
   {
     href: "/performance",
     label: "Performance",
     icon: TrendingUp,
-    show: (m) => m.permissions.includes("reports.read"),
+    show: (m) => m.permissions.includes("reports.read") && hasFeature(m, "performance"),
   },
   { href: "/settings", label: "Settings", icon: Settings, show: canSeeSettings },
 ];
@@ -292,7 +292,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
               <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center shadow-sm">
                 <h1 className="text-lg font-semibold">No access</h1>
                 <p className="mt-1 text-sm text-slate-500">
-                  Your role does not include {section!.label}.
+                  {section!.label} is not available on your account.
                 </p>
               </div>
             ) : (

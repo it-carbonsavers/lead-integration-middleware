@@ -185,6 +185,8 @@ export async function adminRoutes(app: FastifyInstance, opts: AdminRouteOptions)
       platform: a.platformCode,
       roles: a.roles,
       permissions: [...a.permissions].sort(),
+      // Features this user may see: their lead source's settings, or everything for staff.
+      features: a.features,
       environment: config.APP_ENV,
       hubspot_enabled: routing?.enabled ?? config.HUBSPOT_ENABLED,
       // Staff only: which sources' leads go to HubSpot (for the environment notice).

@@ -32,7 +32,13 @@ import {
   syncSftpAccount,
   testSftpConnection,
 } from "@lim/recordings";
-import { actorOf, generatePassword, hashPassword, requirePermission } from "../auth.js";
+import {
+  actorOf,
+  generatePassword,
+  hashPassword,
+  requireFeature,
+  requirePermission,
+} from "../auth.js";
 import { dayEnd, dayStart } from "../lead-query.js";
 import type { AdminRouteOptions } from "./index.js";
 
@@ -304,7 +310,7 @@ export async function adminRecordingRoutes(app: FastifyInstance, opts: AdminRout
   r.post(
     "/recordings/upload",
     {
-      preHandler: requirePermission("recordings.upload"),
+      preHandler: [requirePermission("recordings.upload"), requireFeature("recording_upload")],
       bodyLimit: maxUploadBytes,
       schema: {
         querystring: z.object({

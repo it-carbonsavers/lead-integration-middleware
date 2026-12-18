@@ -5,7 +5,7 @@ import { Suspense, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Download, Inbox, Plus, SearchX, X } from "lucide-react";
 import { api, type Paged } from "@/lib/api";
-import { can, isProvider, useMe } from "@/lib/me";
+import { can, hasFeature, isProvider, useMe } from "@/lib/me";
 import { STATUS_GROUPS, type LeadRow, type Options } from "@/lib/types";
 import {
   Button,
@@ -316,7 +316,7 @@ function LeadsTable() {
           />
         )}
       </Card>
-      {can(me, "leads.export") && data && data.total > 0 && (
+      {can(me, "leads.export") && hasFeature(me, "lead_export") && data && data.total > 0 && (
         <div className="mt-3 flex justify-end">
           <a
             href={`/admin-api/leads/export.csv?${exportQs.toString()}`}
@@ -433,27 +433,31 @@ function SubmissionsTable() {
 function View() {
   const me = useMe();
   const params = useSearchParams();
-  const tab = params.get("tab") === "submissions" ? "submissions" : "leads";
+  const showLog = hasFeature(me, "submission_log");
+  const tab = showLog && params.get("tab") === "submissions" ? "submissions" : "leads";
   return (
     <>
       <PageHeader
         title="Leads"
         description="Every lead received from your sources, where it was delivered, and its consent recording."
         actions={
-          can(me, "leads.create") && (
+          can(me, "leads.create") &&
+          hasFeature(me, "lead_form") && (
             <Link href="/leads/new">
               <Button icon={Plus}>New lead</Button>
             </Link>
           )
         }
       />
-      <Tabs
-        active={tab}
-        tabs={[
-          { key: "leads", label: "All leads", href: "/leads" },
-          { key: "submissions", label: "Submission log", href: "/leads?tab=submissions" },
-        ]}
-      />
+      {showLog && (
+        <Tabs
+          active={tab}
+          tabs={[
+            { key: "leads", label: "All leads", href: "/leads" },
+            { key: "submissions", label: "Submission log", href: "/leads?tab=submissions" },
+          ]}
+        />
+      )}
       {tab === "leads" ? <LeadsTable /> : <SubmissionsTable />}
     </>
   );

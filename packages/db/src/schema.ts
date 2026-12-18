@@ -104,6 +104,8 @@ export interface PlatformsTable {
   destination_id: string | null;
   /** Import existing HubSpot leads whose "Lead Company" equals this value (null = off). */
   hubspot_lead_company: string | null;
+  /** Features switched off for this source's portal users ({"sale_values": false}); see @lim/core. */
+  features: Json;
   created_at: CreatedAt;
   updated_at: Timestamp;
 }

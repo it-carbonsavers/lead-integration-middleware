@@ -72,6 +72,8 @@ export interface Me {
   platform: string | null;
   roles: string[];
   permissions: string[];
+  /** Features this user may see (their lead source's settings; everything for staff). */
+  features: Record<string, boolean>;
   environment: string;
   hubspot_enabled: boolean;
   /** Staff only: provider codes whose leads go to HubSpot. */

@@ -34,6 +34,7 @@ import * as m0025 from "./migrations/0025_recreated_hubspot_leads.js";
 import * as m0026 from "./migrations/0026_lead_source_sub_method.js";
 import * as m0027 from "./migrations/0027_password_reset_tokens.js";
 import * as m0028 from "./migrations/0028_lead_delete_permission.js";
+import * as m0029 from "./migrations/0029_platform_features.js";
 
 export const MIGRATIONS: Record<string, Migration> = {
   "0001_foundation": m0001,
@@ -64,6 +65,7 @@ export const MIGRATIONS: Record<string, Migration> = {
   "0026_lead_source_sub_method": m0026,
   "0027_password_reset_tokens": m0027,
   "0028_lead_delete_permission": m0028,
+  "0029_platform_features": m0029,
 };
 
 const TABLE = "schema_migrations";

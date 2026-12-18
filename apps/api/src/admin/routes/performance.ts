@@ -20,7 +20,8 @@ import { sql, type SelectQueryBuilder } from "kysely";
 import { z } from "zod";
 import { problems } from "@lim/core";
 import { writeAudit, type Database } from "@lim/db";
-import { requirePermission, type AdminContext } from "../auth.js";
+import type { FeatureKey } from "@lim/core";
+import { hasFeature, requireFeature, requirePermission, type AdminContext } from "../auth.js";
 import {
   applyLeadFilters,
   baseLeadQuery,
@@ -66,6 +67,37 @@ const performanceQuery = leadFilterSchema.pick({ from: true, to: true, platform:
 type PerformanceQuery = z.infer<typeof performanceQuery>;
 
 const NO_REASON = "No reason given";
+
+/**
+ * Response fields (and CSV columns) that belong to a feature a lead source can have switched off.
+ * A switched-off field is sent as null (or left out of the CSV), so it is hidden everywhere.
+ */
+const FIELD_FEATURES: Record<string, FeatureKey> = {
+  sale_value: "sale_values",
+  value_per_lead: "sale_values",
+  value_coverage_pct: "sale_values",
+  sold_with_value: "sale_values",
+  quoted_value: "quoted_values",
+  open_quote_value: "quoted_values",
+  quote_value: "quoted_values",
+  lost_reason: "lost_reasons",
+  disqualification_reason: "disqualification_reasons",
+  lead_stage: "hubspot_details",
+  deal_pipeline: "hubspot_details",
+  deal_stage: "hubspot_details",
+  hubspot_deal_ids: "hubspot_details",
+  lead_source_sub_method: "hubspot_details",
+};
+/** The fields this user may not see. */
+const hiddenFields = (admin: AdminContext) =>
+  new Set(Object.keys(FIELD_FEATURES).filter((k) => !hasFeature(admin, FIELD_FEATURES[k]!)));
+/** The row with hidden fields set to null. */
+function redact<T extends object>(row: T, hidden: Set<string>): T {
+  if (hidden.size === 0) return row;
+  return Object.fromEntries(
+    Object.entries(row).map(([k, v]) => [k, hidden.has(k) ? null : v]),
+  ) as T;
+}
 const STEPS = [
   "called",
   "contacted",
@@ -352,7 +384,7 @@ export async function adminPerformanceRoutes(app: FastifyInstance, opts: AdminRo
   const staffOnly = async (req: { admin?: AdminContext }) => {
     if (req.admin?.platformId) throw problems.forbidden("Not available for lead provider users");
   };
-  const pre = [requirePermission("reports.read")];
+  const pre = [requirePermission("reports.read"), requireFeature("performance")];
 
   const base = (q: PerformanceQuery, admin: AdminContext): PerfQB => {
     let qb = applyLeadFilters(
@@ -526,19 +558,20 @@ export async function adminPerformanceRoutes(app: FastifyInstance, opts: AdminRo
         ])
         .execute();
       const t = totals as FunnelRow;
+      const hidden = hiddenFields(req.admin!);
       return {
         range: { from: q.from ?? null, to: q.to ?? null, timezone: tz },
-        totals: { ...t, ...rates(t) },
+        totals: redact({ ...t, ...rates(t) }, hidden),
         by_outcome: Object.fromEntries(
           OUTCOMES.map((o) => [o, byOutcome.find((b) => b.outcome === o)?.n ?? 0]),
         ),
-        lost_reasons: lostReasons,
-        disqualification_reasons: disqualified,
+        lost_reasons: hidden.has("lost_reason") ? [] : lostReasons,
+        disqualification_reasons: hidden.has("disqualification_reason") ? [] : disqualified,
         campaigns,
         // HubSpot marketing detail: staff only.
         sub_methods: isProviderUser(req.admin!) ? [] : subMethods,
-        by_product: byProduct,
-        sales_by_product: salesByProduct,
+        by_product: byProduct.map((row) => redact(row, hidden)),
+        sales_by_product: salesByProduct.map((row) => redact(row, hidden)),
         lead_types: types ?? { new: 0, retargeting: 0 },
         sync: await syncStatus(isProviderUser(req.admin!)),
       };
@@ -548,11 +581,18 @@ export async function adminPerformanceRoutes(app: FastifyInstance, opts: AdminRo
   r.get(
     "/performance/leads",
     {
-      preHandler: [requirePermission("reports.read"), requirePermission("leads.read")],
+      preHandler: [...pre, requirePermission("leads.read")],
       schema: { querystring: leadListQuery },
     },
     async (req) => {
       const q = req.query;
+      const hidden = hiddenFields(req.admin!);
+      // Listing by a reason the user may not see would show it anyway.
+      if (
+        (q.lost_reason !== undefined && hidden.has("lost_reason")) ||
+        (q.dq_reason !== undefined && hidden.has("disqualification_reason"))
+      )
+        throw problems.notFound();
       let qb = base(q, req.admin!);
       const stepRule = {
         called: sql<boolean>`(o.calls_attempted > 0 OR ${contacted})`,
@@ -611,12 +651,17 @@ export async function adminPerformanceRoutes(app: FastifyInstance, opts: AdminRo
         .offset((q.page - 1) * q.pageSize)
         .execute();
       return {
-        items: rows.map((row) => ({
-          ...row,
-          name: `${row.first_name} ${row.last_name}`.trim(),
-          sale_value: row.sale_value === null ? null : Number(row.sale_value),
-          quote_value: row.quote_value === null ? null : Number(row.quote_value),
-        })),
+        items: rows.map((row) =>
+          redact(
+            {
+              ...row,
+              name: `${row.first_name} ${row.last_name}`.trim(),
+              sale_value: row.sale_value === null ? null : Number(row.sale_value),
+              quote_value: row.quote_value === null ? null : Number(row.quote_value),
+            },
+            hidden,
+          ),
+        ),
         total: count?.n ?? 0,
         page: q.page,
         pageSize: q.pageSize,
@@ -651,7 +696,7 @@ export async function adminPerformanceRoutes(app: FastifyInstance, opts: AdminRo
   r.get(
     "/performance/export.csv",
     {
-      preHandler: [requirePermission("reports.read"), requirePermission("leads.export")],
+      preHandler: [...pre, requirePermission("leads.export"), requireFeature("performance_export")],
       schema: { querystring: performanceQuery },
     },
     async (req, reply) => {
@@ -701,67 +746,38 @@ export async function adminPerformanceRoutes(app: FastifyInstance, opts: AdminRo
       if (rows.length > MAX)
         throw problems.badRequest(`Export limited to ${MAX} rows; narrow the filters`);
 
-      const header = [
-        "lead_ref",
-        "source",
-        "campaign",
-        "lead_type",
-        "primary_product",
-        "products",
-        "applied_campaigns",
-        "lead_source_sub_method",
-        "received",
-        "outcome",
-        "lead_stage",
-        "calls_attempted",
-        "calls_connected",
-        "disqualification_reason",
-        "deal_pipeline",
-        "deal_stage",
-        "proposal_sent",
-        "lost_reason",
-        "sold",
-        "approved",
-        "installed",
-        "sale_value",
-        "quote_value",
-        "hubspot_deal_ids",
-        "updated_from_hubspot",
+      // Each column with its value; columns for features switched off are left out.
+      const columns: [string, (row: (typeof rows)[number]) => unknown][] = [
+        ["lead_ref", (r) => r.lead_ref],
+        ["source", (r) => r.platform],
+        ["campaign", (r) => r.campaign],
+        ["lead_type", (r) => r.lead_type],
+        ["primary_product", (r) => r.primary_product],
+        ["products", (r) => r.products],
+        ["applied_campaigns", (r) => r.campaigns],
+        ["lead_source_sub_method", (r) => r.source_sub_method],
+        ["received", (r) => r.received],
+        ["outcome", (r) => r.outcome],
+        ["lead_stage", (r) => r.lead_stage],
+        ["calls_attempted", (r) => r.calls_attempted],
+        ["calls_connected", (r) => r.calls_connected],
+        ["disqualification_reason", (r) => r.disqualification_reason],
+        ["deal_pipeline", (r) => r.deal_pipeline],
+        ["deal_stage", (r) => r.deal_stage],
+        ["proposal_sent", (r) => r.proposal_sent],
+        ["lost_reason", (r) => r.lost_reason],
+        ["sold", (r) => r.sold],
+        ["approved", (r) => r.approved],
+        ["installed", (r) => r.installed],
+        ["sale_value", (r) => r.sale_value],
+        ["quote_value", (r) => r.quote_value],
+        ["hubspot_deal_ids", (r) => r.deal_ids],
+        ["updated_from_hubspot", (r) => r.updated],
       ];
-      const lines = [header.join(",")];
-      for (const row of rows) {
-        lines.push(
-          [
-            row.lead_ref,
-            row.platform,
-            row.campaign,
-            row.lead_type,
-            row.primary_product,
-            row.products,
-            row.campaigns,
-            row.source_sub_method,
-            row.received,
-            row.outcome,
-            row.lead_stage,
-            row.calls_attempted,
-            row.calls_connected,
-            row.disqualification_reason,
-            row.deal_pipeline,
-            row.deal_stage,
-            row.proposal_sent,
-            row.lost_reason,
-            row.sold,
-            row.approved,
-            row.installed,
-            row.sale_value,
-            row.quote_value,
-            row.deal_ids,
-            row.updated,
-          ]
-            .map(csvCell)
-            .join(","),
-        );
-      }
+      const hidden = hiddenFields(req.admin!);
+      const shown = columns.filter(([name]) => !hidden.has(name));
+      const lines = [shown.map(([name]) => name).join(",")];
+      for (const row of rows) lines.push(shown.map(([, value]) => csvCell(value(row))).join(","));
       await writeAudit(db, {
         actorType: "admin",
         actorId: req.admin!.id,

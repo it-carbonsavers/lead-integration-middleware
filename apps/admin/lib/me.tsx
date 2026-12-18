@@ -13,6 +13,12 @@ export function useMe(): Me {
 
 export const can = (me: Me, permission: string) => me.permissions.includes(permission);
 
+/**
+ * Whether a feature is on for this user: lead source users see what their source has switched on
+ * (Settings → Lead Sources → Features); staff see everything. A feature the API does not list is on.
+ */
+export const hasFeature = (me: Me, key: string) => me.features?.[key] !== false;
+
 /** Lead-provider portal user (sees only their own source's data). */
 export const isProvider = (me: Me) => me.platform !== null;
 

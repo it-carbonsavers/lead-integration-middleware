@@ -14,7 +14,7 @@ import {
   Upload,
 } from "lucide-react";
 import { api, type Paged } from "@/lib/api";
-import { can, isProvider, isStaff, useMe } from "@/lib/me";
+import { can, hasFeature, isProvider, isStaff, useMe } from "@/lib/me";
 import type { Options } from "@/lib/types";
 import { UploadRecordings } from "@/components/upload-recordings";
 import { LeadPicker, useSourceLeads } from "@/components/lead-picker";
@@ -610,7 +610,7 @@ function View() {
         title="Consent Recordings"
         description="Verbal-consent recordings from lead sources: what is waiting, what has arrived, and any transfer problems."
         actions={
-          can(me, "recordings.upload") ? (
+          can(me, "recordings.upload") && hasFeature(me, "recording_upload") ? (
             <Button icon={Upload} onClick={() => setUploading(true)}>
               Upload recordings
             </Button>
