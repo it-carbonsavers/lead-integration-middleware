@@ -24,6 +24,8 @@ import { requirePermission, type AdminContext } from "../auth.js";
 import {
   applyLeadFilters,
   baseLeadQuery,
+  dayEnd,
+  dayStart,
   filterToQuery,
   isProviderUser,
   leadFilterSchema,
@@ -230,6 +232,45 @@ const primaryProduct = sql<string>`CASE
   ELSE ${OTHER_PRODUCT}::text
 END`;
 const PRODUCT_ORDER: string[] = [...PRODUCT_GROUPS.map((g) => g.name), OTHER_PRODUCT, NO_PRODUCT];
+
+/**
+ * Sales and installs by deal product: every HubSpot deal credited to a lead (each deal once, see
+ * creditedOutcomes), under the product of its pipeline ("VIC Heat Pumps - Installations" is Heat
+ * Pumps), counted by when it was sold or installed, whenever the lead came in.
+ */
+const creditedDeals = sql`(
+  SELECT z.* FROM (
+    SELECT d.*, row_number() OVER (
+      PARTITION BY d.deal_id ORDER BY d.linked DESC, cl.received_at ASC, cl.id ASC
+    ) AS rn
+    FROM lead_deals d
+    JOIN leads cl ON cl.id = d.lead_id
+  ) z WHERE z.rn = 1
+)`;
+/** Deal products (lead_deals.products, from the pipeline name) as report products, highest ranked first. */
+const DEAL_PRODUCTS = [
+  ["Solar", "Solar"],
+  ["Aircon", "HVAC"],
+  ["Battery", "Batteries"],
+  ["Heatpump", "Heat Pumps"],
+] as const;
+const dealProductOf = sql`LATERAL unnest(CASE WHEN cardinality(d.products) > 0
+  THEN d.products ELSE ARRAY[${OTHER_PRODUCT}]::text[] END)`;
+const dealProductName = sql<string>`CASE dp
+  ${sql.join(
+    DEAL_PRODUCTS.map(([code, name]) => sql`WHEN ${code}::text THEN ${name}::text`),
+    sql` `,
+  )}
+  ELSE ${OTHER_PRODUCT}::text
+END`;
+/** A deal for several products (Solar + Battery) has its value counted once, under the highest ranked. */
+const dealMainProduct = sql`CASE
+  ${sql.join(
+    DEAL_PRODUCTS.map(([code]) => sql`WHEN ${code}::text = ANY(d.products) THEN ${code}::text`),
+    sql` `,
+  )}
+  ELSE ${OTHER_PRODUCT}::text
+END`;
 
 const funnel = () => [
   sql<number>`count(*)::int`.as("received"),
@@ -452,6 +493,32 @@ export async function adminPerformanceRoutes(app: FastifyInstance, opts: AdminRo
           return { ...funnelOnly, ...rates(funnelOnly), also_picked: also };
         })
         .sort((a, b) => PRODUCT_ORDER.indexOf(a.product) - PRODUCT_ORDER.indexOf(b.product));
+      // Deals sold or installed in the dates picked, from any lead (the other filters still apply).
+      const within = (col: string) =>
+        sql<boolean>`(${sql.ref(col)} IS NOT NULL
+          ${q.from ? sql`AND ${sql.ref(col)} >= ${dayStart(q.from, tz)}` : sql``}
+          ${q.to ? sql`AND ${sql.ref(col)} < ${dayEnd(q.to, tz)}` : sql``})`;
+      const soldIn = sql<boolean>`(d.sold AND ${within("d.sold_at")})`;
+      const installedIn = sql<boolean>`(d.sold AND ${within("d.installed_at")})`;
+      const dealRows = await base(
+        { ...q, from: undefined, to: undefined, product: undefined, outcome: undefined },
+        req.admin!,
+      )
+        .innerJoin(creditedDeals.as("d"), (j) => j.on(sql<boolean>`d.lead_id = leads.id`))
+        .innerJoin(dealProductOf.as("dp"), (j) => j.onTrue())
+        .where(sql<boolean>`(${soldIn} OR ${installedIn})`)
+        .select([
+          dealProductName.as("product"),
+          sql<number>`count(*) FILTER (WHERE ${soldIn})::int`.as("sold"),
+          sql<number>`count(*) FILTER (WHERE ${installedIn})::int`.as("installed"),
+          sql<number>`coalesce(sum(d.sale_value) FILTER (
+            WHERE ${soldIn} AND dp = ${dealMainProduct}), 0)::float`.as("sale_value"),
+        ])
+        .groupBy(sql`1`)
+        .execute();
+      const salesByProduct = dealRows
+        .filter((r) => !q.product || r.product === q.product)
+        .sort((a, b) => PRODUCT_ORDER.indexOf(a.product) - PRODUCT_ORDER.indexOf(b.product));
       const [types] = await base({ ...q, lead_type: "all" }, req.admin!)
         .select([
           sql<number>`count(*) FILTER (WHERE NOT coalesce(o.retargeting, false))::int`.as("new"),
@@ -471,6 +538,7 @@ export async function adminPerformanceRoutes(app: FastifyInstance, opts: AdminRo
         // HubSpot marketing detail: staff only.
         sub_methods: isProviderUser(req.admin!) ? [] : subMethods,
         by_product: byProduct,
+        sales_by_product: salesByProduct,
         lead_types: types ?? { new: 0, retargeting: 0 },
         sync: await syncStatus(isProviderUser(req.admin!)),
       };

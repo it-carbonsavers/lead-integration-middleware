@@ -61,6 +61,8 @@ interface Summary {
   campaigns: string[];
   sub_methods: string[];
   by_product: ProductRow[];
+  /** Deals sold and installed in the dates picked, by the product of the deal. */
+  sales_by_product: { product: string; sold: number; installed: number; sale_value: number }[];
   lead_types: { new: number; retargeting: number };
   sync: { enabled: boolean; last_run_at: string | null; deals_unreadable: string | null };
 }
@@ -567,7 +569,7 @@ function View() {
 
       <Card
         className="mb-8"
-        title="By product"
+        title="Leads by product"
         description="From Activities Interested on the HubSpot lead. Each lead counts once, under its main product: Full Home Electrification, then Solar, HVAC, Batteries, EV Chargers, Heat Pumps. Also picked shows the other products that came with it."
         padded={false}
         loading={summary.refreshing}
@@ -622,6 +624,42 @@ function View() {
                 <Td className="text-right tabular-nums">{r.installed.toLocaleString()}</Td>
                 <Td className="text-right font-medium tabular-nums">{p(r.conversion_rate_pct)}</Td>
                 <Td className="text-right tabular-nums">{money(r.quoted_value)}</Td>
+                <Td className="text-right tabular-nums">{money(r.sale_value)}</Td>
+              </tr>
+            ))}
+          </Table>
+        )}
+      </Card>
+
+      <Card
+        className="mb-8"
+        title="Sales and installs by product"
+        description="Deals sold and installed in these dates, from any lead, including leads that came in earlier. Each deal counts under the product of its HubSpot pipeline: a heat pump deal from an HVAC lead counts as Heat Pumps. A Solar + Battery deal counts under both, with its value under Solar."
+        padded={false}
+        loading={summary.refreshing}
+      >
+        {!summary.data ? (
+          summary.error ? null : (
+            <TableSkeleton cols={4} rows={4} />
+          )
+        ) : summary.data.sales_by_product.length === 0 ? (
+          <EmptyState icon={Trophy} title="No sales or installs in this period" />
+        ) : (
+          <Table
+            head={
+              <tr>
+                <Th>Product</Th>
+                <Th className="text-right">Sold</Th>
+                <Th className="text-right">Installed</Th>
+                <Th className="text-right">Sale value</Th>
+              </tr>
+            }
+          >
+            {summary.data.sales_by_product.map((r) => (
+              <tr key={r.product} className="hover:bg-slate-50">
+                <Td className="font-medium text-slate-900">{r.product}</Td>
+                <Td className="text-right tabular-nums">{r.sold.toLocaleString()}</Td>
+                <Td className="text-right tabular-nums">{r.installed.toLocaleString()}</Td>
                 <Td className="text-right tabular-nums">{money(r.sale_value)}</Td>
               </tr>
             ))}
