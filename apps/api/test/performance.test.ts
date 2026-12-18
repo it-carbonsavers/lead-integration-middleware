@@ -512,7 +512,9 @@ describe("product and lead type", () => {
         [r.received, r.sold],
       ]),
     );
-    expect(byProduct).toEqual({ Solar: [2, 1], Battery: [1, 0], "Not set": [1, 0] });
+    // Each lead once, under its primary product: Solar outranks Battery.
+    expect(byProduct).toEqual({ Solar: [2, 1], "Not set": [1, 0] });
+    expect(s.by_product[0].also_picked).toEqual([{ product: "Batteries", n: 1 }]);
 
     const retargeting = (
       await get(staff, "/performance/summary?campaign=Split&lead_type=retargeting")
@@ -538,6 +540,153 @@ describe("product and lead type", () => {
     const prodCol = head.indexOf("products");
     expect(rows.filter((r) => r[typeCol] === "retargeting")).toHaveLength(1);
     expect(rows.map((r) => r[prodCol]).sort()).toEqual(["", "HVAC", "Solar", "Solar; Battery"]);
+    const primaryCol = head.indexOf("primary_product");
+    expect(rows.map((r) => r[primaryCol]).sort()).toEqual(["HVAC", "Not set", "Solar", "Solar"]);
+  });
+
+  it("counts each lead once under its highest-ranked product, with the products bundled with it", async () => {
+    const picks = [
+      ["Solar PV", "Battery", "Full Home Electrification"],
+      ["Solar PV & Battery System", "EV Charger"],
+      ["Solar PV", "Heat Pump Hot Water System"],
+      ["Battery", "EV Charger"],
+      ["HVAC System", "Heat Pump Hot Water System"],
+      ["Heat Pump Hot Water System"],
+      ["Home Energy Assessment"],
+    ];
+    for (const products of picks) await lead("PRVB", { lead_stage: "New", products }, "Bundle");
+
+    const s = (await get(staff, "/performance/summary?campaign=Bundle")).json();
+    const rows = s.by_product.map(
+      (r: { product: string; received: number; also_picked: unknown }) => [
+        r.product,
+        r.received,
+        r.also_picked,
+      ],
+    );
+    // In rank order; the totals add up to the number of leads.
+    expect(rows).toEqual([
+      [
+        "Full Home Electrification",
+        1,
+        [
+          { product: "Solar", n: 1 },
+          { product: "Batteries", n: 1 },
+        ],
+      ],
+      [
+        "Solar",
+        2,
+        [
+          { product: "Batteries", n: 1 },
+          { product: "EV Chargers", n: 1 },
+          { product: "Heat Pumps", n: 1 },
+        ],
+      ],
+      ["HVAC", 1, [{ product: "Heat Pumps", n: 1 }]],
+      ["Batteries", 1, [{ product: "EV Chargers", n: 1 }]],
+      ["Heat Pumps", 1, []],
+      ["Other", 1, []],
+    ]);
+    expect(rows.reduce((n: number, r: [string, number]) => n + r[1], 0)).toBe(s.totals.received);
+    // Picking a product shows the leads counted under it.
+    const solar = (await get(staff, "/performance/summary?campaign=Bundle&product=Solar")).json();
+    expect(solar.totals.received).toBe(2);
+  });
+
+  it("counts sales and installs by deal product, by when they happened, from any lead", async () => {
+    const leadId = async (ref: string) =>
+      (
+        await t.db
+          .selectFrom("leads")
+          .select("id")
+          .where("lead_ref", "=", ref)
+          .executeTakeFirstOrThrow()
+      ).id;
+    const deal = async (ref: string, deal_id: string, deal: Record<string, unknown>) =>
+      t.db
+        .insertInto("lead_deals")
+        .values({ lead_id: await leadId(ref), deal_id, ...deal })
+        .execute();
+    const x = await lead("PRVB", { lead_stage: "New", products: ["HVAC System"] }, "Deals");
+    const y = await lead("PRVB", { lead_stage: "New", products: ["Solar PV"] }, "Deals");
+    const z = await lead("PRVB", { lead_stage: "New", products: ["Battery"] }, "Deals");
+    // An HVAC lead's heat pump deal: sold and installed in the week.
+    await deal(x, "D-HP", {
+      pipeline: "VIC Heat Pumps - Installations",
+      products: ["Heatpump"],
+      sold: true,
+      sold_at: new Date("2026-12-08T02:00:00Z"),
+      installed_at: new Date("2026-12-10T02:00:00Z"),
+      sale_value: 4000,
+    });
+    // A Solar + Battery deal sold in the week, on two leads of the same customer: counted once,
+    // under both products, with its value under Solar.
+    const sb = {
+      pipeline: "VIC - Solar + Battery Installations",
+      products: ["Solar", "Battery"],
+      sold: true,
+      sold_at: new Date("2026-12-09T02:00:00Z"),
+      sale_value: 20000,
+    };
+    await deal(y, "D-SB", sb);
+    await deal(z, "D-SB", sb);
+    // Sold earlier, installed in the week.
+    await deal(z, "D-AC", {
+      pipeline: "VIC AC - Installations",
+      products: ["Aircon"],
+      sold: true,
+      sold_at: new Date("2026-11-01T02:00:00Z"),
+      installed_at: new Date("2026-12-12T02:00:00Z"),
+      sale_value: 9000,
+    });
+    // Sold after the week, and a deal never sold: not counted.
+    await deal(x, "D-LATE", {
+      products: ["Heatpump"],
+      sold: true,
+      sold_at: new Date("2026-12-20T02:00:00Z"),
+      sale_value: 5000,
+    });
+    await deal(y, "D-OPEN", { products: ["Solar"], sold_at: new Date("2026-12-09T02:00:00Z") });
+
+    const s = (
+      await get(staff, "/performance/summary?campaign=Deals&from=2026-12-07&to=2026-12-13")
+    ).json();
+    expect(s.sales_by_product).toEqual([
+      { product: "Solar", sold: 1, installed: 0, sale_value: 20000 },
+      { product: "HVAC", sold: 0, installed: 1, sale_value: 0 },
+      { product: "Batteries", sold: 1, installed: 0, sale_value: 0 },
+      { product: "Heat Pumps", sold: 1, installed: 1, sale_value: 4000 },
+    ]);
+    // The leads themselves came in outside the week.
+    expect(s.totals.received).toBe(0);
+    const hp = (
+      await get(
+        staff,
+        "/performance/summary?campaign=Deals&from=2026-12-07&to=2026-12-13&product=Heat%20Pumps",
+      )
+    ).json();
+    expect(hp.sales_by_product).toEqual([
+      { product: "Heat Pumps", sold: 1, installed: 1, sale_value: 4000 },
+    ]);
+  });
+
+  it("counts as contacted only once the team has spoken to the customer", async () => {
+    const stages: [string, Record<string, unknown>, boolean][] = [
+      ["New", {}, false],
+      ["Attempt 12", { calls_attempted: 12 }, false],
+      // The phone system sets Connected/Voicemail on any call, answered or not.
+      ["Connected/Voicemail", { calls_attempted: 1, calls_connected: 1 }, false],
+      ["Requested Call Back", {}, true],
+      ["Qualified [Create Deal]", {}, true],
+      ["Disqualified", { disqualification_reason: "Not interested" }, true],
+      ["Disqualified", { disqualification_reason: "Uncontactable after 12 attempts" }, false],
+    ];
+    for (const [lead_stage, extra] of stages)
+      await lead("PRVB", { lead_stage, ...extra }, "Spoken");
+    const s = (await get(staff, "/performance/summary?campaign=Spoken")).json();
+    expect(s.totals.received).toBe(stages.length);
+    expect(s.totals.contacted).toBe(stages.filter((x) => x[2]).length);
   });
 
   it("filters by the HubSpot Lead Source Sub-Method", async () => {
@@ -610,7 +759,10 @@ describe("product and lead type", () => {
 
   it("counts a re-created Lead as retargeting when it has a retargeting campaign, else not at all", async () => {
     // A HubSpot workflow re-created Leads for a customer who already had one.
-    const original = await lead("PRVA", { lead_stage: "Connected", products: ["Recreated Test"] });
+    const original = await lead("PRVA", {
+      lead_stage: "Connected",
+      products: ["EV Charger"],
+    });
     const recreated = async (outcome: Record<string, unknown>) => {
       const ref = await lead("PRVA", outcome);
       const orig = await t.db
@@ -626,14 +778,14 @@ describe("product and lead type", () => {
     };
     await recreated({
       lead_stage: "New",
-      products: ["Recreated Test"],
+      products: ["EV Charger"],
       campaigns: ["Retargeting - Sale Cancelled"],
       retargeting: true,
     });
     // A stale-deal copy with no campaign stays out.
-    await recreated({ lead_stage: "New", products: ["Recreated Test"] });
+    await recreated({ lead_stage: "New", products: ["EV Charger"] });
 
-    const q = "/performance/summary?product=Recreated%20Test";
+    const q = "/performance/summary?product=EV%20Chargers";
     const fresh = (await get(staff, `${q}&lead_type=new`)).json();
     expect(fresh.totals.received).toBe(1);
     expect(fresh.lead_types).toEqual({ new: 1, retargeting: 1 });
