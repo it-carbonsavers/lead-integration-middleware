@@ -66,6 +66,8 @@ interface Summary {
 }
 interface ProductRow extends Funnel {
   product: string;
+  /** The other products these leads also picked, and how many. */
+  also_picked: { product: string; n: number }[];
 }
 interface ProviderRow extends Funnel {
   platform: string;
@@ -566,13 +568,13 @@ function View() {
       <Card
         className="mb-8"
         title="By product"
-        description="From Activities Interested on the HubSpot lead. A lead interested in several products counts under each."
+        description="From Activities Interested on the HubSpot lead. Each lead counts once, under its main product: Full Home Electrification, then Solar, HVAC, Batteries, EV Chargers, Heat Pumps. Also picked shows the other products that came with it."
         padded={false}
         loading={summary.refreshing}
       >
         {!summary.data ? (
           summary.error ? null : (
-            <TableSkeleton cols={8} rows={4} />
+            <TableSkeleton cols={9} rows={4} />
           )
         ) : summary.data.by_product.length === 0 ? (
           <EmptyState icon={Trophy} title="No delivered leads in this period" />
@@ -582,6 +584,7 @@ function View() {
               <tr>
                 <Th>Product</Th>
                 <Th className="text-right">Delivered</Th>
+                <Th>Also picked</Th>
                 <Th className="text-right">Proposals</Th>
                 <Th className="text-right">Sold</Th>
                 <Th className="text-right">Installed</Th>
@@ -602,6 +605,18 @@ function View() {
                   </button>
                 </Td>
                 <Td className="text-right tabular-nums">{r.received.toLocaleString()}</Td>
+                <Td className="text-xs text-slate-600">
+                  {r.also_picked.length === 0
+                    ? "—"
+                    : r.also_picked.map((a) => (
+                        <div key={a.product} className="whitespace-nowrap">
+                          {a.product}{" "}
+                          <span className="font-medium tabular-nums text-slate-900">
+                            {a.n.toLocaleString()}
+                          </span>
+                        </div>
+                      ))}
+                </Td>
                 <Td className="text-right tabular-nums">{r.proposal_sent.toLocaleString()}</Td>
                 <Td className="text-right tabular-nums">{r.sold.toLocaleString()}</Td>
                 <Td className="text-right tabular-nums">{r.installed.toLocaleString()}</Td>

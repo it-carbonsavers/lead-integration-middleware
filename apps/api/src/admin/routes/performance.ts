@@ -168,8 +168,18 @@ const creditedOutcomes = sql`(
 const qualifiedStage = sql<boolean>`(o.lead_stage ILIKE '%qualified%' AND o.lead_stage NOT ILIKE 'disqualified%')`;
 const disqualifiedStage = sql<boolean>`(o.lead_stage_id = 'unqualified-stage-id' OR o.lead_stage ILIKE 'disqualified%')`;
 const interested = sql<boolean>`(o.sold OR o.deal_count > 0 OR ${qualifiedStage})`;
-const contacted = sql<boolean>`(${interested} OR o.calls_connected > 0
-  OR o.lead_stage ILIKE '%connected%' OR o.lead_stage ILIKE '%call-back%' OR o.lead_stage ILIKE '%call back%')`;
+/** A disqualification for never reaching the customer (e.g. after 12 attempts). */
+const UNREACHED =
+  "uncontact|unreach|not\\s+contactable|no\\s+answer|no\\s+response|unable\\s+to\\s+(contact|reach)|could\\s*n[o']?t\\s+(contact|reach)|never\\s+(answered|reached|contacted)|wrong\\s+number|invalid\\s+(phone|number)";
+/**
+ * Contacted: the sales team has spoken to the customer. The Lead is at Requested Call Back,
+ * Qualified or Disqualified (unless disqualified for never being reached), or has a deal. New,
+ * Attempt 1-12 and Connected/Voicemail are not contacted: the phone system sets Connected on any
+ * call, answered or not. The same rule as the Creditex CONTACTED signal.
+ */
+const contacted = sql<boolean>`(${interested}
+  OR (o.lead_stage ~* 'call\\s*-?\\s*back|qualified'
+    AND NOT (${disqualifiedStage} AND coalesce(o.disqualification_reason, '') ~* ${UNREACHED})))`;
 const proposal = sql<boolean>`(o.sold OR o.proposal_sent_at IS NOT NULL OR o.deal_stage ILIKE '%proposal sent%')`;
 const installed = sql<boolean>`(o.sold AND o.installed_at IS NOT NULL)`;
 
@@ -183,17 +193,43 @@ const outcomeOf = sql<Outcome>`CASE
   WHEN ${proposal} THEN 'proposal_sent'
   WHEN ${interested} THEN 'interested'
   WHEN ${contacted} THEN 'contacted'
-  WHEN o.calls_attempted > 0 OR o.lead_stage ILIKE 'attempt%' THEN 'attempting'
+  WHEN o.calls_attempted > 0 OR o.lead_stage ILIKE 'attempt%' OR o.lead_stage ILIKE '%connected%'
+    THEN 'attempting'
   ELSE 'new'
 END`;
 
-/** The lead's products as rows, or "Not set" when HubSpot has none (on alias o). */
 /** A lead's campaigns: the one its provider sent, plus its Applied Campaign/Discount in HubSpot. */
 const campaignsOf = sql`array_remove(coalesce(o.campaigns, '{}'::text[]) || leads.campaign, NULL)`;
 const campaignOf = sql`LATERAL unnest(CASE WHEN cardinality(${campaignsOf}) > 0
   THEN ${campaignsOf} ELSE ARRAY[${NO_CAMPAIGN}]::text[] END)`;
-const productOf = sql`LATERAL unnest(CASE WHEN coalesce(cardinality(o.products), 0) > 0
-  THEN o.products ELSE ARRAY[${NO_PRODUCT}]::text[] END)`;
+
+/**
+ * Products, highest ranked first: a lead counts once, under the highest-ranked product it picked
+ * (its primary product), so the product totals add up to the number of leads. Each is matched
+ * on the Activities Interested options (e.g. "Solar PV & Battery System" is Solar and Batteries).
+ */
+const PRODUCT_GROUPS = [
+  { name: "Full Home Electrification", pattern: "electrif|full\\s*home" },
+  { name: "Solar", pattern: "solar" },
+  { name: "HVAC", pattern: "hvac|air\\s*-?\\s*con|space\\s*conditioning" },
+  { name: "Batteries", pattern: "batter" },
+  { name: "EV Chargers", pattern: "\\mev\\M|charger" },
+  { name: "Heat Pumps", pattern: "heat\\s*pump|hot\\s*water|water\\s*heating" },
+] as const;
+/** Leads whose products match none of the groups (e.g. only "Home Energy Assessment"). */
+const OTHER_PRODUCT = "Other";
+const productText = sql`coalesce(array_to_string(o.products, ' | '), '')`;
+const picked = (pattern: string) => sql<boolean>`(${productText} ~* ${pattern})`;
+/** The lead's primary product (on alias o). */
+const primaryProduct = sql<string>`CASE
+  ${sql.join(
+    PRODUCT_GROUPS.map((g) => sql`WHEN ${picked(g.pattern)} THEN ${g.name}::text`),
+    sql` `,
+  )}
+  WHEN coalesce(cardinality(o.products), 0) = 0 THEN ${NO_PRODUCT}::text
+  ELSE ${OTHER_PRODUCT}::text
+END`;
+const PRODUCT_ORDER: string[] = [...PRODUCT_GROUPS.map((g) => g.name), OTHER_PRODUCT, NO_PRODUCT];
 
 const funnel = () => [
   sql<number>`count(*)::int`.as("received"),
@@ -308,12 +344,7 @@ export async function adminPerformanceRoutes(app: FastifyInstance, opts: AdminRo
       qb = qb.where(
         sql<boolean>`coalesce(o.retargeting, false) = ${q.lead_type === "retargeting"}`,
       );
-    if (q.product)
-      qb = qb.where(
-        q.product === NO_PRODUCT
-          ? sql<boolean>`coalesce(cardinality(o.products), 0) = 0`
-          : sql<boolean>`${q.product} = ANY(o.products)`,
-      );
+    if (q.product) qb = qb.where(sql<boolean>`${primaryProduct} = ${q.product}`);
     if (q.sub_method)
       qb =
         q.sub_method === NO_SUB_METHOD
@@ -397,13 +428,30 @@ export async function adminPerformanceRoutes(app: FastifyInstance, opts: AdminRo
       const subMethods = subMethodRows
         .map((s) => s.sub_method)
         .sort((a, b) => Number(a === NO_SUB_METHOD) - Number(b === NO_SUB_METHOD));
-      // One row per product (a lead interested in several products counts under each).
-      const byProduct = await base({ ...q, product: undefined }, req.admin!)
-        .innerJoin(productOf.as("product"), (j) => j.onTrue())
-        .select([sql<string>`product`.as("product"), ...funnel()])
-        .groupBy(sql`product`)
-        .orderBy(sql`count(*)`, "desc")
+      // One row per primary product (each lead once), with the other products that came with it.
+      const productRows = await base({ ...q, product: undefined }, req.admin!)
+        .select([
+          primaryProduct.as("product"),
+          ...funnel(),
+          ...PRODUCT_GROUPS.map((g, i) =>
+            sql<number>`count(*) FILTER (WHERE ${picked(g.pattern)})::int`.as(`also_${i}`),
+          ),
+        ])
+        .groupBy(sql`1`)
         .execute();
+      const byProduct = productRows
+        .map((row) => {
+          const r = row as unknown as Record<string, unknown> & FunnelRow & { product: string };
+          const also = PRODUCT_GROUPS.map((g, i) => ({
+            product: g.name,
+            n: r[`also_${i}`] as number,
+          })).filter((a) => a.product !== r.product && a.n > 0);
+          const funnelOnly = Object.fromEntries(
+            Object.entries(r).filter(([k]) => !k.startsWith("also_")),
+          ) as unknown as FunnelRow & { product: string };
+          return { ...funnelOnly, ...rates(funnelOnly), also_picked: also };
+        })
+        .sort((a, b) => PRODUCT_ORDER.indexOf(a.product) - PRODUCT_ORDER.indexOf(b.product));
       const [types] = await base({ ...q, lead_type: "all" }, req.admin!)
         .select([
           sql<number>`count(*) FILTER (WHERE NOT coalesce(o.retargeting, false))::int`.as("new"),
@@ -422,7 +470,7 @@ export async function adminPerformanceRoutes(app: FastifyInstance, opts: AdminRo
         campaigns,
         // HubSpot marketing detail: staff only.
         sub_methods: isProviderUser(req.admin!) ? [] : subMethods,
-        by_product: byProduct.map((row) => ({ ...row, ...rates(row as FunnelRow) })),
+        by_product: byProduct,
         lead_types: types ?? { new: 0, retargeting: 0 },
         sync: await syncStatus(isProviderUser(req.admin!)),
       };
@@ -571,6 +619,7 @@ export async function adminPerformanceRoutes(app: FastifyInstance, opts: AdminRo
           "o.quote_value",
           "o.deal_ids",
           sql<string | null>`array_to_string(o.products, '; ')`.as("products"),
+          primaryProduct.as("primary_product"),
           sql<string | null>`array_to_string(o.campaigns, '; ')`.as("campaigns"),
           "o.source_sub_method",
           sql<string>`CASE WHEN o.retargeting THEN 'retargeting' ELSE 'new' END`.as("lead_type"),
@@ -589,6 +638,7 @@ export async function adminPerformanceRoutes(app: FastifyInstance, opts: AdminRo
         "source",
         "campaign",
         "lead_type",
+        "primary_product",
         "products",
         "applied_campaigns",
         "lead_source_sub_method",
@@ -618,6 +668,7 @@ export async function adminPerformanceRoutes(app: FastifyInstance, opts: AdminRo
             row.platform,
             row.campaign,
             row.lead_type,
+            row.primary_product,
             row.products,
             row.campaigns,
             row.source_sub_method,
