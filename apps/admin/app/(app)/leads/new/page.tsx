@@ -10,7 +10,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useRef, useState } from "react";
 import { api, ApiError, type FieldError } from "@/lib/api";
-import { can, isProvider, useMe } from "@/lib/me";
+import { can, hasFeature, isProvider, useMe } from "@/lib/me";
 import type { Options } from "@/lib/types";
 import {
   MAX_MB,
@@ -176,7 +176,7 @@ export default function NewLeadPage() {
     { state: "uploading" }
   > | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
-  const canUpload = can(me, "recordings.upload");
+  const canUpload = can(me, "recordings.upload") && hasFeature(me, "recording_upload");
 
   const set = <K extends keyof FormState>(k: K, v: FormState[K]) => {
     setForm((f) => ({ ...f, [k]: v }));
@@ -188,7 +188,7 @@ export default function NewLeadPage() {
   );
   const sources = (options.data?.sources ?? []).filter((s) => s.status === "active");
 
-  if (!can(me, "leads.create")) {
+  if (!can(me, "leads.create") || !hasFeature(me, "lead_form")) {
     return (
       <>
         <PageHeader title="New lead" back={{ href: "/leads", label: "Leads" }} />

@@ -290,6 +290,119 @@ describe("performance reports", () => {
     // The comparison across sources stays staff only.
     expect((await get(provider, "/performance/providers")).statusCode).toBe(403);
   });
+
+  it("hides features switched off for one lead source, and only for that source", async () => {
+    const patch = (code: string, features: Record<string, boolean>) =>
+      app.inject({
+        method: "PATCH",
+        url: `/admin/v1/platforms/${code}`,
+        headers: { cookie: staff, "x-lim-admin": "1" },
+        payload: { features },
+      });
+    const userFor = async (code: string, email: string) => {
+      const res = await app.inject({
+        method: "POST",
+        url: `/admin/v1/platforms/${code}/users`,
+        headers: { cookie: staff, "x-lim-admin": "1" },
+        payload: { email, name: `${code} user` },
+      });
+      expect(res.statusCode).toBe(201);
+      return login(email, res.json().temporary_password);
+    };
+    const a = await userFor("PRVA", "flags.a@provider.test");
+    const b = await userFor("PRVB", "flags.b@provider.test");
+
+    // Everything is on by default.
+    const before = (await get(staff, "/platforms")).json();
+    const prvb = before.items.find((p: { code: string }) => p.code === "PRVB");
+    expect(Object.values(prvb.features).every(Boolean)).toBe(true);
+    expect(before.feature_list.map((f: { key: string }) => f.key)).toContain("sale_values");
+    expect((await get(b, "/auth/me")).json().features.sale_values).toBe(true);
+
+    // Unknown features are refused.
+    expect((await patch("PRVB", { not_a_feature: false })).statusCode).toBe(422);
+    expect(
+      (
+        await patch("PRVB", {
+          sale_values: false,
+          quoted_values: false,
+          disqualification_reasons: false,
+          hubspot_details: false,
+          performance_export: false,
+          reports: false,
+          submission_log: false,
+        })
+      ).statusCode,
+    ).toBe(200);
+
+    const me = (await get(b, "/auth/me")).json();
+    expect(me.features).toMatchObject({ sale_values: false, reports: false, performance: true });
+    const summary = (await get(b, "/performance/summary")).json();
+    expect(summary.totals).toMatchObject({ received: 2, sale_value: null, quoted_value: null });
+    expect(summary.disqualification_reasons).toEqual([]);
+    expect(summary.by_product.every((r: { sale_value: unknown }) => r.sale_value === null)).toBe(
+      true,
+    );
+    const leads = (await get(b, "/performance/leads?pageSize=100")).json();
+    expect(leads.items.length).toBeGreaterThan(0);
+    for (const l of leads.items)
+      expect(l).toMatchObject({
+        sale_value: null,
+        quote_value: null,
+        disqualification_reason: null,
+        lead_stage: null,
+        deal_stage: null,
+      });
+    expect((await get(b, "/performance/leads?dq_reason=Not%20interested")).statusCode).toBe(404);
+    expect((await get(b, "/performance/export.csv")).statusCode).toBe(404);
+    expect((await get(b, "/reports/summary")).statusCode).toBe(404);
+    expect((await get(b, "/submissions")).statusCode).toBe(404);
+
+    // The other source and staff are not affected.
+    expect((await get(a, "/performance/summary")).json().totals.sale_value).toBe(9000);
+    const csvA = await get(a, "/performance/export.csv");
+    expect(csvA.statusCode).toBe(200);
+    expect(csvA.body.split("\r\n")[0]).toContain("sale_value");
+    expect(
+      (await get(staff, "/performance/summary?platform=PRVB")).json().totals.quoted_value,
+    ).not.toBeNull();
+
+    // Switching the export back on gives a CSV without the hidden columns.
+    expect((await patch("PRVB", { performance_export: true })).statusCode).toBe(200);
+    const csvB = await get(b, "/performance/export.csv");
+    expect(csvB.statusCode).toBe(200);
+    const head = csvB.body.split("\r\n")[0]!.split(",");
+    expect(head).toContain("outcome");
+    for (const col of ["sale_value", "quote_value", "disqualification_reason", "hubspot_deal_ids"])
+      expect(head).not.toContain(col);
+
+    const audit = await t.db
+      .selectFrom("audit_log")
+      .select("detail")
+      .where("action", "=", "platform.updated")
+      .execute();
+    expect(audit.some((x) => JSON.stringify(x.detail).includes("performance_export"))).toBe(true);
+
+    // Back to the defaults for the other tests.
+    expect(
+      (
+        await patch("PRVB", {
+          sale_values: true,
+          quoted_values: true,
+          disqualification_reasons: true,
+          hubspot_details: true,
+          reports: true,
+          submission_log: true,
+        })
+      ).statusCode,
+    ).toBe(200);
+    const stored = await t.db
+      .selectFrom("platforms")
+      .select("features")
+      .where("code", "=", "PRVB")
+      .executeTakeFirstOrThrow();
+    expect(stored.features).toEqual({});
+  });
 });
 
 describe("environment notice routing", () => {

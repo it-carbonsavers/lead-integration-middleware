@@ -4,8 +4,8 @@ import Link from "next/link";
 import { Suspense, useEffect, useRef } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Download, Trophy, X } from "lucide-react";
-import { api } from "@/lib/api";
-import { can, isProvider, useMe } from "@/lib/me";
+import { api, type Me } from "@/lib/api";
+import { can, hasFeature, isProvider, useMe } from "@/lib/me";
 import type { Options } from "@/lib/types";
 import {
   BarList,
@@ -100,6 +100,7 @@ const days = (n: number) => `avg ${n} ${n === 1 ? "day" : "days"}`;
 
 function View() {
   const me = useMe();
+  const shown = shownFor(me);
   // Provider users see their own source only: no source filter and no comparison.
   const provider = isProvider(me);
   const params = useSearchParams();
@@ -198,11 +199,11 @@ function View() {
         title="Performance"
         description={
           provider
-            ? "What happened to the leads you sent: calls, interest, proposals, sales and sale values, by the date each lead was received."
+            ? `What happened to the leads you sent: calls, interest, proposals${shown.sale ? ", sales and sale values" : " and sales"}, by the date each lead was received.`
             : "What happened to delivered leads in HubSpot: calls, interest, proposals and sales, by the date each lead was received."
         }
         actions={
-          can(me, "leads.export") && t && t.received > 0 ? (
+          can(me, "leads.export") && shown.export && t && t.received > 0 ? (
             <a
               href={`/admin-api/performance/export.csv?${qs}`}
               className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 shadow-sm hover:bg-slate-50"
@@ -373,18 +374,22 @@ function View() {
               tone="emerald"
               loading={summary.refreshing}
             />
-            <StatCard
-              label="Quoted value"
-              value={money(t.quoted_value)}
-              hint={`${money(t.open_quote_value)} still open · ${t.proposal_sent.toLocaleString()} proposals`}
-              loading={summary.refreshing}
-            />
-            <StatCard
-              label="Sale value"
-              value={money(t.sale_value)}
-              hint={`${money(t.value_per_lead)} per lead · value on ${p(t.value_coverage_pct)} of sales`}
-              loading={summary.refreshing}
-            />
+            {shown.quoted && (
+              <StatCard
+                label="Quoted value"
+                value={money(t.quoted_value)}
+                hint={`${money(t.open_quote_value)} still open · ${t.proposal_sent.toLocaleString()} proposals`}
+                loading={summary.refreshing}
+              />
+            )}
+            {shown.sale && (
+              <StatCard
+                label="Sale value"
+                value={money(t.sale_value)}
+                hint={`${money(t.value_per_lead)} per lead · value on ${p(t.value_coverage_pct)} of sales`}
+                loading={summary.refreshing}
+              />
+            )}
           </>
         )}
       </div>
@@ -591,8 +596,8 @@ function View() {
                 <Th className="text-right">Sold</Th>
                 <Th className="text-right">Installed</Th>
                 <Th className="text-right">Conversion</Th>
-                <Th className="text-right">Quoted</Th>
-                <Th className="text-right">Sale value</Th>
+                {shown.quoted && <Th className="text-right">Quoted</Th>}
+                {shown.sale && <Th className="text-right">Sale value</Th>}
               </tr>
             }
           >
@@ -623,8 +628,10 @@ function View() {
                 <Td className="text-right tabular-nums">{r.sold.toLocaleString()}</Td>
                 <Td className="text-right tabular-nums">{r.installed.toLocaleString()}</Td>
                 <Td className="text-right font-medium tabular-nums">{p(r.conversion_rate_pct)}</Td>
-                <Td className="text-right tabular-nums">{money(r.quoted_value)}</Td>
-                <Td className="text-right tabular-nums">{money(r.sale_value)}</Td>
+                {shown.quoted && (
+                  <Td className="text-right tabular-nums">{money(r.quoted_value)}</Td>
+                )}
+                {shown.sale && <Td className="text-right tabular-nums">{money(r.sale_value)}</Td>}
               </tr>
             ))}
           </Table>
@@ -634,7 +641,7 @@ function View() {
       <Card
         className="mb-8"
         title="Sales and installs by product"
-        description="Deals sold and installed in these dates, from any lead, including leads that came in earlier. Each deal counts under the product of its HubSpot pipeline: a heat pump deal from an HVAC lead counts as Heat Pumps. A Solar + Battery deal counts under both, with its value under Solar."
+        description={`Deals sold and installed in these dates, from any lead, including leads that came in earlier. Each deal counts under the product of its HubSpot pipeline: a heat pump deal from an HVAC lead counts as Heat Pumps. A Solar + Battery deal counts under both${shown.sale ? ", with its value under Solar" : ""}.`}
         padded={false}
         loading={summary.refreshing}
       >
@@ -651,7 +658,7 @@ function View() {
                 <Th>Product</Th>
                 <Th className="text-right">Sold</Th>
                 <Th className="text-right">Installed</Th>
-                <Th className="text-right">Sale value</Th>
+                {shown.sale && <Th className="text-right">Sale value</Th>}
               </tr>
             }
           >
@@ -660,7 +667,7 @@ function View() {
                 <Td className="font-medium text-slate-900">{r.product}</Td>
                 <Td className="text-right tabular-nums">{r.sold.toLocaleString()}</Td>
                 <Td className="text-right tabular-nums">{r.installed.toLocaleString()}</Td>
-                <Td className="text-right tabular-nums">{money(r.sale_value)}</Td>
+                {shown.sale && <Td className="text-right tabular-nums">{money(r.sale_value)}</Td>}
               </tr>
             ))}
           </Table>
@@ -668,40 +675,44 @@ function View() {
       </Card>
 
       <div className="grid gap-6 lg:grid-cols-2">
-        <Card title="Why proposals were rejected" description="Lost deals by reason">
-          {!summary.data ? (
-            summary.error ? null : (
-              <ChartSkeleton />
-            )
-          ) : summary.data.lost_reasons.length === 0 ? (
-            <p className="text-sm text-slate-500">No lost deals in this period.</p>
-          ) : (
-            <BarList
-              items={summary.data.lost_reasons.map((r) => ({
-                label: r.reason,
-                value: r.n,
-                href: drillHref({ lost: r.reason }),
-              }))}
-            />
-          )}
-        </Card>
-        <Card title="Why leads were disqualified" description="Disqualified leads by reason">
-          {!summary.data ? (
-            summary.error ? null : (
-              <ChartSkeleton />
-            )
-          ) : summary.data.disqualification_reasons.length === 0 ? (
-            <p className="text-sm text-slate-500">No disqualified leads in this period.</p>
-          ) : (
-            <BarList
-              items={summary.data.disqualification_reasons.map((r) => ({
-                label: r.reason,
-                value: r.n,
-                href: drillHref({ dq: r.reason }),
-              }))}
-            />
-          )}
-        </Card>
+        {shown.lost && (
+          <Card title="Why proposals were rejected" description="Lost deals by reason">
+            {!summary.data ? (
+              summary.error ? null : (
+                <ChartSkeleton />
+              )
+            ) : summary.data.lost_reasons.length === 0 ? (
+              <p className="text-sm text-slate-500">No lost deals in this period.</p>
+            ) : (
+              <BarList
+                items={summary.data.lost_reasons.map((r) => ({
+                  label: r.reason,
+                  value: r.n,
+                  href: drillHref({ lost: r.reason }),
+                }))}
+              />
+            )}
+          </Card>
+        )}
+        {shown.dq && (
+          <Card title="Why leads were disqualified" description="Disqualified leads by reason">
+            {!summary.data ? (
+              summary.error ? null : (
+                <ChartSkeleton />
+              )
+            ) : summary.data.disqualification_reasons.length === 0 ? (
+              <p className="text-sm text-slate-500">No disqualified leads in this period.</p>
+            ) : (
+              <BarList
+                items={summary.data.disqualification_reasons.map((r) => ({
+                  label: r.reason,
+                  value: r.n,
+                  href: drillHref({ dq: r.reason }),
+                }))}
+              />
+            )}
+          </Card>
+        )}
       </div>
 
       {drillOpen && (
@@ -740,6 +751,16 @@ function View() {
     </>
   );
 }
+
+/** Which parts of the page this user sees (a lead source can have some switched off). */
+const shownFor = (me: Me) => ({
+  sale: hasFeature(me, "sale_values"),
+  quoted: hasFeature(me, "quoted_values"),
+  lost: hasFeature(me, "lost_reasons"),
+  dq: hasFeature(me, "disqualification_reasons"),
+  hubspot: hasFeature(me, "hubspot_details"),
+  export: hasFeature(me, "performance_export"),
+});
 
 const STEP_LABEL: Record<string, string> = {
   all: "All delivered leads",
@@ -799,6 +820,7 @@ function LeadList({
   onPage: (n: number) => void;
   onClose: () => void;
 }) {
+  const shown = shownFor(useMe());
   const sp = new URLSearchParams(filterQs);
   if (drill.step && drill.step !== "all") sp.set("step", drill.step);
   if (drill.outcome) sp.set("outcome", drill.outcome);
@@ -852,10 +874,10 @@ function LeadList({
                   <Th>Source</Th>
                   <Th>Received</Th>
                   <Th>Where it is now</Th>
-                  <Th>In HubSpot</Th>
-                  <Th>Reason</Th>
-                  <Th className="text-right">Quoted</Th>
-                  <Th className="text-right">Sale value</Th>
+                  {shown.hubspot && <Th>In HubSpot</Th>}
+                  {(shown.lost || shown.dq) && <Th>Reason</Th>}
+                  {shown.quoted && <Th className="text-right">Quoted</Th>}
+                  {shown.sale && <Th className="text-right">Sale value</Th>}
                 </tr>
               }
             >
@@ -906,17 +928,23 @@ function LeadList({
                       )
                     )}
                   </Td>
-                  <Td>
-                    <div>{l.deal_stage ?? l.lead_stage ?? "—"}</div>
-                    {l.deal_pipeline && (
-                      <div className="text-xs text-slate-500">{l.deal_pipeline}</div>
-                    )}
-                  </Td>
-                  <Td className="text-slate-600">
-                    {l.lost_reason ?? l.disqualification_reason ?? "—"}
-                  </Td>
-                  <Td className="text-right tabular-nums">{money(l.quote_value)}</Td>
-                  <Td className="text-right tabular-nums">{money(l.sale_value)}</Td>
+                  {shown.hubspot && (
+                    <Td>
+                      <div>{l.deal_stage ?? l.lead_stage ?? "—"}</div>
+                      {l.deal_pipeline && (
+                        <div className="text-xs text-slate-500">{l.deal_pipeline}</div>
+                      )}
+                    </Td>
+                  )}
+                  {(shown.lost || shown.dq) && (
+                    <Td className="text-slate-600">
+                      {l.lost_reason ?? l.disqualification_reason ?? "—"}
+                    </Td>
+                  )}
+                  {shown.quoted && (
+                    <Td className="text-right tabular-nums">{money(l.quote_value)}</Td>
+                  )}
+                  {shown.sale && <Td className="text-right tabular-nums">{money(l.sale_value)}</Td>}
                 </tr>
               ))}
             </Table>

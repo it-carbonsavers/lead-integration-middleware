@@ -11,7 +11,14 @@ import { hash, verify } from "@node-rs/argon2";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { sql, type Kysely } from "kysely";
 import type { Env } from "@lim/config";
-import { problems, type Permission } from "@lim/core";
+import {
+  ALL_FEATURES,
+  problems,
+  resolveFeatures,
+  type FeatureKey,
+  type Features,
+  type Permission,
+} from "@lim/core";
 import { notifyInBackground, renderEmail, type Mailer } from "@lim/notify";
 import { writeAudit, type Database } from "@lim/db";
 
@@ -27,6 +34,8 @@ export interface AdminContext {
   /** Set for lead-provider portal users: every query is restricted to this platform. */
   platformId: string | null;
   platformCode: string | null;
+  /** What this user may see: the source's feature settings for portal users, everything for staff. */
+  features: Features;
   roles: string[];
   permissions: Set<Permission>;
   sessionHash: Buffer;
@@ -453,21 +462,22 @@ export function createSessionAuthenticator(db: Kysely<Database>, config: AuthCon
       .where("ur.user_id", "=", row.id)
       .execute();
 
+    const platform = row.platform_id
+      ? await db
+          .selectFrom("platforms")
+          .select(["code", "features"])
+          .where("id", "=", row.platform_id)
+          .executeTakeFirst()
+      : undefined;
+
     request.admin = {
       id: row.id,
       email: row.email,
       name: row.name,
       organisationId: row.organisation_id,
       platformId: row.platform_id,
-      platformCode: row.platform_id
-        ? ((
-            await db
-              .selectFrom("platforms")
-              .select("code")
-              .where("id", "=", row.platform_id)
-              .executeTakeFirst()
-          )?.code ?? null)
-        : null,
+      platformCode: platform?.code ?? null,
+      features: row.platform_id ? resolveFeatures(platform?.features) : ALL_FEATURES,
       roles: [...new Set(perms.map((p) => p.role_code))],
       permissions: new Set(perms.map((p) => p.permission as Permission)),
       sessionHash: idHash,
@@ -483,6 +493,18 @@ export function requirePermission(permission: Permission, opts: { internalOnly?:
     if (!admin.permissions.has(permission)) throw problems.forbidden("Missing permission");
     if (opts.internalOnly && admin.organisationId !== null)
       throw problems.forbidden("Internal staff only");
+  };
+}
+
+/** Whether this user may see a feature (switched off for their lead source = no). */
+export const hasFeature = (admin: AdminContext, key: FeatureKey) => admin.features[key];
+
+/** preHandler factory: the route is a feature switched off for the user's lead source = 404. */
+export function requireFeature(key: FeatureKey) {
+  return async (request: FastifyRequest) => {
+    const admin = request.admin;
+    if (!admin) throw problems.unauthorized();
+    if (!hasFeature(admin, key)) throw problems.notFound();
   };
 }
 

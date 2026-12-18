@@ -11,7 +11,7 @@ import type { FastifyInstance } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { sql, type RawBuilder } from "kysely";
 import { z } from "zod";
-import { requirePermission, type AdminContext } from "../auth.js";
+import { requireFeature, requirePermission, type AdminContext } from "../auth.js";
 import {
   applyLeadFilters,
   baseLeadQuery,
@@ -55,7 +55,7 @@ export async function adminReportRoutes(app: FastifyInstance, opts: AdminRouteOp
   const { db, config } = opts;
   const r = app.withTypeProvider<ZodTypeProvider>();
   const tz = config.REPORT_TIMEZONE;
-  const perm = requirePermission("reports.read");
+  const perm = [requirePermission("reports.read"), requireFeature("reports")];
 
   const period = (groupBy: "day" | "week" | "month", dateField: string) => {
     const col = sql.ref(`leads.${dateField}`);
